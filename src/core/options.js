@@ -1,0 +1,86 @@
+/**
+ * Loader config validation, defaults, and path-prefix normalization for the
+ * local API relay.
+ *
+ * This first version is configured exclusively through the Loader row: there is
+ * no plugin-owned store and no browser editor yet.
+ */
+
+/** Defaults; a `config:` block in the Loader patch overrides them. */
+export const DEFAULTS = {
+  port: 8790,
+  basePath: '/deepseekharness',
+  apiKey: 'sk-localapikey',
+  workspacePath: undefined,
+  agentPreset: undefined,
+  modelName: undefined,
+  sandboxMode: 'workspace-write',
+  approvalPolicy: 'never',
+  requestTimeoutMs: 600_000,
+  maxBodyBytes: 2 * 1024 * 1024,
+  maxConcurrentRuns: 4,
+}
+
+const SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
+const APPROVAL_POLICIES = new Set(['ask', 'never'])
+
+/**
+ * Validate the Loader config and apply defaults.
+ * @param {unknown} config Raw `config` object from the patch row.
+ * @returns {typeof DEFAULTS} resolved options.
+ */
+export function resolveOptions(config) {
+  const raw = config !== null && typeof config === 'object' && !Array.isArray(config) ? config : {}
+  const options = {
+    ...DEFAULTS,
+    ...Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined && value !== null)),
+  }
+
+  if (typeof options.port !== 'number' || !Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
+    throw new Error(`localapi: "port" must be an integer between 0 and 65535, got ${JSON.stringify(options.port)}`)
+  }
+  if (typeof options.basePath !== 'string' || options.basePath.trim() === '') {
+    throw new Error('localapi: "basePath" must be a non-empty string')
+  }
+  options.basePath = normalizeBasePath(options.basePath)
+  if (typeof options.apiKey !== 'string') {
+    throw new Error('localapi: "apiKey" must be a string (use "" to accept any key)')
+  }
+  if (!SANDBOX_MODES.has(options.sandboxMode)) {
+    throw new Error(`localapi: "sandboxMode" must be one of ${[...SANDBOX_MODES].join(', ')}`)
+  }
+  if (!APPROVAL_POLICIES.has(options.approvalPolicy)) {
+    throw new Error(`localapi: "approvalPolicy" must be one of ${[...APPROVAL_POLICIES].join(', ')}`)
+  }
+  if (!Number.isInteger(options.requestTimeoutMs) || options.requestTimeoutMs <= 0) {
+    throw new Error('localapi: "requestTimeoutMs" must be a positive integer')
+  }
+  if (!Number.isInteger(options.maxBodyBytes) || options.maxBodyBytes <= 0 || options.maxBodyBytes > 64 * 1024 * 1024) {
+    throw new Error('localapi: "maxBodyBytes" must be a positive integer no greater than 67108864')
+  }
+  if (!Number.isInteger(options.maxConcurrentRuns) || options.maxConcurrentRuns < 0) {
+    throw new Error('localapi: "maxConcurrentRuns" must be a non-negative integer (0 means unlimited)')
+  }
+  if (options.workspacePath !== undefined && (typeof options.workspacePath !== 'string' || options.workspacePath.trim() === '')) {
+    throw new Error('localapi: "workspacePath" must be an existing absolute directory path')
+  }
+  if (options.agentPreset !== undefined && (typeof options.agentPreset !== 'string' || options.agentPreset.trim() === '')) {
+    throw new Error('localapi: "agentPreset" must be a non-empty preset id when set')
+  }
+  if (options.modelName !== undefined && (typeof options.modelName !== 'string' || options.modelName.trim() === '')) {
+    throw new Error('localapi: "modelName" must be a non-empty model id when set')
+  }
+  return options
+}
+
+/**
+ * Normalize the URL prefix clients must keep in their base URL.
+ * @param {string} value Configured prefix.
+ * @returns {string} prefix with one leading slash and no trailing slash.
+ */
+export function normalizeBasePath(value) {
+  let prefix = value.trim()
+  if (!prefix.startsWith('/')) prefix = `/${prefix}`
+  while (prefix.length > 1 && prefix.endsWith('/')) prefix = prefix.slice(0, -1)
+  return prefix
+}

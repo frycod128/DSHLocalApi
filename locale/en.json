@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Local API relay",
+    "description": "Starts a loopback-only OpenAI-compatible endpoint (default http://127.0.0.1:8790/deepseekharness) that turns every chat-completions request into one new DeepSeek Harness conversation in the default workspace, running in the background under the workspace-write sandbox mode. Clients send \"Authorization: Bearer sk-localapikey\". Only the last user message is forwarded, so the relay keeps no multi-turn state, and only loopback clients are accepted. Port, path prefix, API key, workspace, sandbox mode, approval policy, timeout and concurrency are plugin config values."
+  }
+}

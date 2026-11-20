@@ -1,0 +1,11 @@
+- insert:
+    - id: localapi
+      name: '@local/localapi'
+      config:
+        port: 8790
+        basePath: /deepseekharness
+        apiKey: sk-localapikey
+        sandboxMode: workspace-write
+        approvalPolicy: never
+        requestTimeoutMs: 600000
+        maxConcurrentRuns: 4

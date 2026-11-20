@@ -1,0 +1,35 @@
+{
+  "name": "@local/localapi",
+  "version": "26.11.1",
+  "private": true,
+  "description": "Loopback OpenAI-compatible relay that runs one DeepSeek Harness conversation per request in the default workspace.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frycod128/DSHLocalApi.git"
+  },
+  "homepage": "https://github.com/frycod128/DSHLocalApi#readme",
+  "bugs": {
+    "url": "https://github.com/frycod128/DSHLocalApi/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
