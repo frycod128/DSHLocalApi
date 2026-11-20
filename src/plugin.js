@@ -1,14 +1,11 @@
 /**
- * Plugin entry: start the loopback relay for the Host and keep its listener
- * alive for the lifetime of the plugin.
- *
- * The relay owns no model and stores no transcript of its own; the Session log
- * is the only record, so every relayed request stays inspectable in the
- * Harness conversation list.
+ * Plugin entry: start the relay for the Host, keep the runtime alive, and
+ * rebind the listener when the config page saves a new config.
  */
 
 import { closeServer } from './core/http.js'
 import { resolveOptions } from './core/options.js'
+import { readStore } from './features/config.js'
 import { startRelay } from './server.js'
 
 /** Host services this plugin cannot run without. */
@@ -17,21 +14,48 @@ export const inject = ['sessionController', 'sessions', 'workspaceRegistry']
 /**
  * Start the loopback relay for this Host.
  *
- * Loader configuration is the only configuration layer in this version: there
- * is no plugin-owned store and no browser editor.
+ * Loader config is only the bootstrap layer: the browser config page persists
+ * into this plugin's own store (`~/.dsh/localapi/config.json`) and rebinds the
+ * listener in place, so DSH's profile configuration is never rewritten.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {unknown} config Loader row config.
  * @returns {Promise<void>} settlement once the listener is bound.
  */
 export async function apply(ctx, config) {
+  const loaderConfig = config !== null && typeof config === 'object' && !Array.isArray(config) ? config : {}
+  const stored = await readStore(ctx)
+  const baseOptions = resolveOptions(loaderConfig)
   const runtime = {
-    options: resolveOptions(config),
+    options: resolveOptions({ ...loaderConfig, ...stored }),
     state: {
+      baseOptions,
       workspaceId: undefined,
       running: 0,
       port: undefined,
+      logQueue: undefined,
+      logBytes: undefined,
+      logFile: undefined,
+      logError: undefined,
     },
     server: undefined,
+    reloading: undefined,
+    /**
+     * Rebind the relay with one already-resolved config, serialized so two
+     * saves cannot interleave their close/listen pair.
+     * @param {typeof DEFAULTS} nextOptions Resolved config.
+     * @returns {Promise<void>} settlement after the new listener is bound.
+     */
+    reload(nextOptions) {
+      const run = async () => {
+        const previous = runtime.server
+        runtime.server = undefined
+        await closeServer(previous)
+        runtime.options = nextOptions
+        runtime.server = await startRelay(ctx, runtime)
+      }
+      runtime.reloading = (runtime.reloading ?? Promise.resolve()).then(run, run)
+      return runtime.reloading
+    },
   }
 
   runtime.server = await startRelay(ctx, runtime)

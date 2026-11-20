@@ -6,6 +6,17 @@
 import { RelayError } from './errors.js'
 
 /**
+ * Shorten one string for the request log.
+ * @param {string} value Text to clip.
+ * @param {number} [limit] Maximum characters kept.
+ * @returns {string} clipped text.
+ */
+export function clipText(value, limit = 600) {
+  if (value.length <= limit) return value
+  return `${value.slice(0, limit)}…`
+}
+
+/**
  * The last user message of an OpenAI request.
  * @param {unknown} messages Request messages.
  * @returns {Record<string, unknown> | undefined} last user message.

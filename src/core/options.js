@@ -1,9 +1,10 @@
 /**
- * Loader config validation, defaults, and path-prefix normalization for the
- * local API relay.
+ * Config validation, defaults, and path-prefix normalization for the local API
+ * relay.
  *
- * This first version is configured exclusively through the Loader row: there is
- * no plugin-owned store and no browser editor yet.
+ * Built-in defaults sit below the Loader row; the plugin-owned store
+ * (`~/.dsh/localapi/config.json`) overlays both and is written by the browser
+ * config page.
  */
 
 /** Defaults; a `config:` block in the Loader patch overrides them. */
@@ -19,6 +20,9 @@ export const DEFAULTS = {
   requestTimeoutMs: 600_000,
   maxBodyBytes: 2 * 1024 * 1024,
   maxConcurrentRuns: 4,
+  logRequests: true,
+  logPath: '',
+  logMaxBytes: 8 * 1024 * 1024,
 }
 
 const SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
@@ -45,6 +49,15 @@ export function resolveOptions(config) {
   options.basePath = normalizeBasePath(options.basePath)
   if (typeof options.apiKey !== 'string') {
     throw new Error('localapi: "apiKey" must be a string (use "" to accept any key)')
+  }
+  if (typeof options.logRequests !== 'boolean') {
+    throw new Error('localapi: "logRequests" must be true or false')
+  }
+  if (typeof options.logPath !== 'string') {
+    throw new Error('localapi: "logPath" must be a string ("" uses ~/.dsh/localapi/requests.jsonl)')
+  }
+  if (!Number.isInteger(options.logMaxBytes) || options.logMaxBytes < 4096) {
+    throw new Error('localapi: "logMaxBytes" must be an integer of at least 4096')
   }
   if (!SANDBOX_MODES.has(options.sandboxMode)) {
     throw new Error(`localapi: "sandboxMode" must be one of ${[...SANDBOX_MODES].join(', ')}`)

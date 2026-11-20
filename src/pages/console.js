@@ -22,6 +22,7 @@ const INDEX_BODY = `
       <dt>模型</dt><dd id="model"></dd>
       <dt>权限</dt><dd id="permissions"></dd>
       <dt>并发 / 超时</dt><dd id="limits"></dd>
+      <dt>请求日志</dt><dd id="logPath"></dd>
     </dl>
   </section>
 
@@ -50,6 +51,7 @@ setText('workspace', data.workspace || '');
 setText('model', data.model || '');
 setText('permissions', data.permissions || '');
 setText('limits', data.limits || '');
+setText('logPath', data.logPath || '已关闭');
 $('prompt').value = data.testPrompt || '只回复两个字符：ok';
 
 $('copyBase').addEventListener('click', async () => {
@@ -169,6 +171,9 @@ export async function testPage(ctx, options, state) {
     model: deploymentModel(ctx, options),
     permissions: `${options.sandboxMode} · 审批 ${options.approvalPolicy}`,
     limits: `并发 ${options.maxConcurrentRuns === 0 ? '不限' : options.maxConcurrentRuns} · 超时 ${Math.round(options.requestTimeoutMs / 1000)} 秒`,
+    logPath: options.logRequests
+      ? (options.logPath === '' ? '~/.dsh/localapi/requests.jsonl' : options.logPath)
+      : '已关闭（logRequests: false）',
     testPrompt: '只回复两个字符：ok',
   })
 }
