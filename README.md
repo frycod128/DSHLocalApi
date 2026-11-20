@@ -3,10 +3,13 @@
 启用后在本机回环地址上启动一个 **OpenAI 兼容**的 HTTP 接口，把每个请求转成 DSH「默认工作区」里的一个**新对话**：后台运行、无人值守、使用「工作区内修改」权限。对话结束后把助手的最终文本按 OpenAI Chat Completions 格式返回。
 
 - 默认地址：`http://127.0.0.1:8790/deepseekharness`
-- 占位密钥：`sk-localapikey`（`Authorization: Bearer sk-localapikey`）
+- Claude 兼容地址：`http://127.0.0.1:8790/deepseekharness/anthropic`（`POST /v1/messages`）
+- 密钥：默认 **任意非空字符串** 即可（`apiKeyMode: exact` 时才精确比对 `sk-localapikey`）
+- 模型名：默认 **任意非空字符串**，实际模型由 DSH 决定（`modelMode: exact` 时才校验 DSH 模型目录）
 - 只监听 `127.0.0.1`，只接受本机回环请求
 - 每个请求 = 一个新对话；服务本身不保存多轮状态
-- 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页
+- 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/log` 是请求日志页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
+- 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转，可用 `/log` 在线查询
 
 ## 启用
 
@@ -15,45 +18,74 @@
 
 ## 配置
 
-参数写在 Loader 的 `config` 里。要覆盖默认值，在该 profile 的 `cordis.patch.yml`（如 `~/.dsh/profiles/desktop/cordis.patch.yml`）追加一个同名 id 的补丁行：
+插件**不写 DSH 的 profile 配置**。配置分三层，后者覆盖前者：
 
-```yaml
-- id: localapi
-  config:
-    port: 8899
-    apiKey: sk-localapikey
-    requestTimeoutMs: 900000
+```
+内置默认值  <  Loader 行 config（只读，作初始值）  <  ~/.dsh/localapi/config.json
 ```
 
-补丁里的 `config` 是整体替换而不是深合并，但插件对缺失的键使用默认值，因此只写要改的键即可；保存后 DSH 会热重载该行（监听端口变化时会重新绑定）。
+两种改法：
+
+1. **浏览器（推荐）**：打开 `http://127.0.0.1:<port>/config` 修改并保存。保存只写插件自己的 `~/.dsh/localapi/config.json`，然后在进程内关闭并重新绑定监听器；改端口或路径前缀时页面会拿着返回的 `redirect` 自动跳转到新地址，无需重载 DSH 插件、也不改动 `cordis.patch.yml`。
+2. **手改 JSON**：直接编辑 `~/.dsh/localapi/config.json`（完整或只写要改的键）。手改后需要让插件重新读一次文件：停用/启用插件，或再保存一次配置页。
+
+配置页里清空某项再保存，会删除该覆盖项，回落到 Loader 行或内置默认值。如果只想给一次性初始值，也可以写 Loader 行的 `config`（例如 bundle 的 `cordis.patch.yml`）；它不会被浏览器保存覆盖写回。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
-| `port` | `8790` | 监听端口，`0` 表示由系统分配 |
+| `port` | `8790` | 监听端口，`0` 表示由系统分配；配置页就地重绑时会沿用当前已绑定的端口 |
 | `basePath` | `/deepseekharness` | URL 前缀，即 base_url 的路径部分 |
-| `apiKey` | `sk-localapikey` | 请求必须携带的密钥；设为 `""` 时不校验 |
+| `apiKey` | `sk-localapikey` | `exact` 模式下要求完全匹配的值；`any` 模式下只是文档里的占位示例 |
+| `apiKeyMode` | `any` | `any`：任何非空的 `Authorization: Bearer …` 或 `x-api-key` 都放行；`exact`：必须等于 `apiKey`，且 `apiKey` 不能为空 |
+| `modelMode` | `any` | `any`：请求里的 `model` 只回显，模型由 DSH 决定；`exact`：必须是 DSH 模型目录里的 id |
 | `workspacePath` | 未设置 | 指定对话所在目录；未设置时使用 DSH 的默认工作区 |
 | `agentPreset` | 未设置 | 指定 Agent 预设；未设置时使用 DSH 默认预设 |
-| `modelName` | 未设置 | 仅影响 `GET /v1/models` 与响应里的 `model` 字段；实际模型始终是 DSH 当前默认模型 |
+| `modelName` | 未设置 | `any` 模式下请求未带 `model` 时的回显值，也是没有模型目录时的列表项；实际模型始终是 DSH 当前默认模型 |
 | `sandboxMode` | `workspace-write` | 沙箱模式：`read-only` / `workspace-write` / `danger-full-access` |
 | `approvalPolicy` | `never` | 审批策略：`never` 表示越权操作直接拒绝、不弹窗；`ask` 需要有人应答，否则会以“需要输入”结束 |
 | `requestTimeoutMs` | `600000` | 单次运行的等待上限，超时会取消该回合并返回 504 |
 | `maxBodyBytes` | `2097152` | 请求体上限 |
 | `maxConcurrentRuns` | `4` | 同时运行数上限，超出返回 429；`0` 表示不限制 |
+| `logRequests` | `true` | 是否记录请求日志 |
+| `logPath` | `""` | 日志文件路径；空字符串表示 `~/.dsh/localapi/requests.jsonl` |
+| `logMaxBytes` | `8388608` | 单个日志文件的大小上限，最小 4096 |
 
 ## 接口
 
 | 方法与路径 | 说明 |
 |---|---|
-| `POST {basePath}/v1/chat/completions` | 主接口，支持 `stream: true`（SSE） |
-| `GET {basePath}/v1/models` | 返回一个模型条目，值取自 DSH 当前默认模型 |
+| `POST {basePath}/v1/chat/completions` | OpenAI 兼容主接口，支持 `stream: true`（SSE） |
+| `POST {basePath}/anthropic/v1/messages` | Claude / Anthropic 兼容接口，支持 `stream: true`（SSE） |
+| `POST {basePath}/anthropic/v1/messages/count_tokens` | token 估算（见下） |
+| `GET {basePath}/v1/models` | 模型列表；`anthropic` 前缀下返回 Anthropic 形状 |
 | `GET {basePath}/health`（或 `/health`） | 就绪检查 |
 | `GET /`（或 `{basePath}`） | 浏览器控制台：连接测试页 |
-| `GET /info` | 发现文档 JSON：地址、端点、当前行为 |
+| `GET /log`（或 `/logs`） | 浏览器控制台：请求日志查询；`?format=json` 返回视图模型 |
+| `GET /config` | 浏览器控制台：配置页 |
+| `POST /_config` | 保存配置：写插件自有存储并就地重绑监听（要求同源请求） |
+| `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode`）与配置存储 |
 
-浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）另外要求同源请求，因此第三方页面无法驱动。下面这些 API 接口仍需密钥。
+浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）与 `POST /_config`（保存配置）另外要求同源请求，因此第三方页面无法驱动。其余 API 接口按 `apiKeyMode` 校验凭据。
 
-为兼容，直接访问 `/v1/chat/completions`（不带前缀）同样有效。
+### 路径匹配
+
+`{basePath}` 之后可以跟任意额外路径，只要末尾命中端点即可，例如下面这些都能到达同一个接口：
+
+```
+/deepseekharness/v1/chat/completions
+/deepseekharness/chat/completions
+/deepseekharness/openai/v1/chat/completions
+/deepseekharness/anything/else/v1/chat/completions
+```
+
+路径中出现 `anthropic` 段时切换到 Claude 兼容方言：
+
+```
+/deepseekharness/anthropic/v1/messages
+/deepseekharness/proxy/anthropic/v1/messages
+```
+
+控制台页面只在路由空间根部匹配：`/`、`/log`（`/logs`）、`/config`、`/info`、`/_test`、`/_config`、`/icon.svg`（带 `basePath` 前缀也可以），前面多出的路径段不会被当作控制台页面。不认识的路径返回 404，并在错误信息里给出可用的路由。
 
 ### curl
 
@@ -76,35 +108,98 @@ print(client.chat.completions.create(
 ).choices[0].message.content)
 ```
 
+> base_url 末尾写不写 `/v1` 都可以：中转按路径后缀匹配端点，同时接受 `/v1/chat/completions` 与 `/chat/completions`；不带前缀的 `/v1/chat/completions`（直接用 `http://127.0.0.1:8790`）同样有效。
+
+### Claude / Anthropic 兼容
+
+把 base_url 指向 `http://127.0.0.1:8790/deepseekharness/anthropic`，客户端会请求 `/v1/messages`。认证按 Anthropic 习惯用 `x-api-key`（也接受 `Authorization: Bearer`），`anthropic-version` 头不校验。
+
+```bash
+curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
+  -H "x-api-key: sk-localapikey" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"claude-3-5-sonnet","max_tokens":256,
+       "system":"你是简洁的助手",
+       "messages":[{"role":"user","content":"用一句话说明这个目录里有什么"}]}'
+```
+
+- 请求：`system`（字符串或 text 块数组）+ 最后一条 `user` 消息（字符串或 text 块）拼成一个提示词；`max_tokens`、`temperature` 等采样参数不转发（模型与采样由 DSH 决定）。
+- 响应：`{"type":"message","role":"assistant","content":[{"type":"text","text":"…"}],"stop_reason":"end_turn","usage":{"input_tokens":…,"output_tokens":…}}`；命中上下文上限时 `stop_reason` 为 `max_tokens`。
+- 流式：`stream: true` 时按 Anthropic 事件序列返回 `message_start` → `content_block_start` → `content_block_delta` → `content_block_stop` → `message_delta` → `message_stop`。文本在运行结束后整段下发，不是逐 token 实时转发。
+- `count_tokens`：按字符数估算（约 3.5 字符/token），只用于客户端判断上下文占用，不是精确分词结果。
+- 错误：Anthropic 形状 `{"type":"error","error":{"type":"…","message":"…"}}`。
+
+## 请求日志
+
+每个请求都写一行 JSON（`logRequests: true`，默认开），包括失败的请求。位置默认 `~/.dsh/localapi/requests.jsonl`，超过 `logMaxBytes` 后把当前文件改名为 `.1` 并重新开始。模型请求还记录 `auth`（`any` / `exact-ok` / `exact-denied` / `missing`）与可选的 `keySource`（`authorization` / `x-api-key`），便于区分放行与拒绝。
+
+一行记录的形状：
+
+```json
+{"time":"…","method":"POST","path":"/deepseekharness/v1/chat/completions","client":"127.0.0.1",
+ "route":"openai:chat","dialect":"openai","auth":"any","status":200,"ok":true,"ms":1173,
+ "request":{"model":"my-custom-name","messages":[{"role":"user","content":"…"}]},
+ "response":{"id":"chatcmpl-…","choices":[{"message":{"content":"ok"}}]}}
+```
+
+- `request` / `response` 是**原样的请求体与答复体**（每侧最多 32 KiB，超出截断并标 `truncated`）；SSE 记原始事件文本，HTML 控制台页只记字节数。
+- 不记录中间过程：DSH 会话里的工具调用、文件读写、思考过程都不进日志。
+- 失败请求同样有记录，并带 `"error":{"code":…,"message":…}` 与真实 `status`。
+- 写日志失败只记一条 `warn`，不会影响 HTTP 应答。
+
+### 在线查询
+
+`GET http://127.0.0.1:8790/log`（等价 `GET /logs`）打开日志页；加 `?format=json` 返回同样的视图模型。JSON 里返回每个记录的完整视图（请求体/答复体仍受 32 KiB 采集上限），不受页面 1200 字符预览的限制。
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `scope` | `api` | `api` 只看模型请求；`all` 连控制台页、健康检查等服务器自身请求一起显示 |
+| `limit` | `20` | 返回的最新条数，1–200 的整数；大于 200 按 200 处理并在页面提示 |
+| `date` | 今天 | `YYYY-MM-DD`，表示“该本地日期及更早”，从这天往回查 |
+
+每条记录带 `category`（`api` / `server`），页面上的范围选择就是按它过滤；默认视图只含 API 请求，健康检查/控制台访问要切到“全部”才出现。旧版本写入的记录没有 `category` 字段，查看时按 `route` 推导：`openai:chat`、`anthropic:messages`、`*:models`、`*:count_tokens` 归为 API，其余（含控制台与健康检查）归为服务器。
+
+页面会固定显示**日志里最早的一条记录**（跨 `.1` 轮转文件），并给出总条数、当前条件命中条数与本次显示的条数；每条记录可展开查看请求体与答复体（页面里每侧预览 1200 字符，完整内容走 `?format=json`）。
+
 ## 行为
 
 - **过程留在 DSH**：中间的思考、工具调用、文件读写与验证全部发生在 DSH 会话内部，HTTP 只返回**最终答复**（最后一条助手消息的文本）；要查看过程，打开 DSH 里对应的对话即可。
 - **位置**：默认工作区（与 GUI 首次启动创建的默认工作区一致）；可用 `workspacePath` 覆盖。会话会正常出现在该工作区的对话列表里。
 - **权限**：创建会话后立即写入两条日志记录——沙箱模式 `sandboxMode`、审批策略 `approvalPolicy`。默认是「工作区内修改 + 从不询问」，即可以改工作区里的文件，工作区外的越权请求会被直接拒绝而不是挂起等待。
 - **后台运行**：不需要打开该对话，也不依赖浏览器；运行结束后对话保留在列表中，可随时打开继续追问（GUI 里的追问不影响中转接口）。
-- **单轮**：只取最后一条 `user` 消息作为提示词，`system` / `developer` 消息按原文拼在它前面；更早的历史不会转发，服务不维护会话状态。
+- **单轮**：只取最后一条 `user` 消息作为提示词，`system` / `developer` 消息按原文拼在它前面；更早的历史不会转发，服务不维护会话状态。Anthropic 方言取顶层 `system` 与最后一条 `user` 消息。
+- **方言**：路径末尾命中 `chat/completions` 走 OpenAI 形状；`messages`、`messages/count_tokens` 走 Anthropic 形状；路径中出现 `anthropic` 段时 `models` 也返回 Anthropic 形状，错误体同样按方言输出。
 - **流式**：`stream: true` 时按 SSE 返回，`stream_options.include_usage` 支持用量块；文本是在运行结束后按块下发的（不是逐 token 实时转发）。
-- **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 `finish_reason` 为 `length`，否则为 `stop`。响应头 `X-DSH-Session-Id` 给出对应会话 id。
-- **用量**：`usage` 是这一轮所有模型步的合计，`prompt_tokens` 含缓存命中，并在 `prompt_tokens_details.cached_tokens` 中单列缓存部分。
-- **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥错误 → 401；并发超限 → 429。
+- **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 OpenAI `finish_reason` 为 `length`、Anthropic `stop_reason` 为 `max_tokens`，否则为 `stop` / `end_turn`。响应头 `X-DSH-Session-Id` 给出对应会话 id。
+- **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，缓存命中另列 `cache_read_input_tokens`。
+- **配置**：配置页保存后只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
+- **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示。
+- **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
 
 ## 限制
 
 - 只接受回环请求，且刻意不返回 CORS 头：浏览器页面无法直接调用。
-- 不支持图片/文件输入、多轮上下文、Anthropic Messages 协议。
+- 不支持图片/文件输入、多轮上下文、Anthropic 的 tool_use / tool_result 回放（`tool_result` 里的文本会被拼进提示词，工具调用本身不返回给客户端）。
 - 每次请求都会新建一个对话；频繁调用会在默认工作区留下较多会话，可自行归档。
 - 新建的对话在运行结束后仍保持为活动会话（和你在 GUI 里打开过的对话一样），因此高频长期调用会累积会话对象与内存；DSH 不会自动删除会话。
-- 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由。
+- 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由（除非开了 `modelMode: exact`，那时只做目录校验）。
 
 ## 排错
 
 | 现象 | 原因与处理 |
 |---|---|
 | 启动失败，日志 `cannot listen on 127.0.0.1:8790` | 端口被占用，改 `port` 或结束占用进程 |
+| 配置页保存后提示新地址未就绪 | 新端口被占用；改回原端口，或检查 DSH 日志 |
 | `503 no default workspace is available` | 该配置里没有可用的默认工作区，设置 `workspacePath` 为已存在的绝对目录 |
-| `401 invalid API key` | 请求头需为 `Authorization: Bearer <apiKey>`（或 `x-api-key`） |
+| `401 invalid API key` / `missing API key` | `apiKeyMode: exact` 时需 `Authorization: Bearer <apiKey>` 或 `x-api-key: <apiKey>`；`any` 时只需任意非空值 |
+| `400 model "…" is not offered` | `modelMode: exact` 下只接受 DSH 模型目录里的 id，错误信息会列出可用值 |
+| `400 "model" is required in exact model mode` | `exact` 模式下必须显式给 `model` |
+| `400 localapi: "apiKeyMode: exact" needs a non-empty "apiKey"` | `exact` 模式必须同时配置非空的 `apiKey` |
+| `404 no endpoint for …` | 路径末尾没命中端点；参考“路径匹配”一节 |
 | `504` | 任务过长，调大 `requestTimeoutMs` 或简化提示词 |
 | `409 input_required` | 运行中需要人工输入/审批，改用 `approvalPolicy: never` 或简化任务 |
+| 日志文件没有出现 | 检查 `logRequests` 与 `logPath`；写日志失败会在 DSH 日志里给出一次警告 |
 
 ## 许可证
 
