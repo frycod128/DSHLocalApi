@@ -107,6 +107,20 @@ pre.out:empty { display: none; }
 .msg.bad { color: var(--danger); }
 .msg.busy { color: var(--warn); }
 .meta { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 8px; }
+.log-list { display: grid; gap: 10px; }
+.log-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.log-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; font-size: 12.5px; }
+.log-head .t { font-family: var(--mono); color: var(--muted); }
+.log-head .m { font-weight: 600; }
+.log-head .p { font-family: var(--mono); overflow-wrap: anywhere; }
+.log-head .s { margin-left: auto; font-weight: 600; }
+.s.ok { color: var(--ok); }
+.s.bad { color: var(--danger); }
+.log-item details { margin-top: 8px; }
+.log-item summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.log-item pre { margin: 8px 0 0; }
+.earliest { border: 1px dashed var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 14px; font-size: 12.5px; }
+.earliest b { color: var(--accent); }
 footer { color: var(--muted); font-size: 12px; margin-top: 22px; line-height: 1.7; }
 footer a { color: inherit; }
 @media (max-width: 560px) {
@@ -132,7 +146,7 @@ function inlineJson(value) {
 /**
  * Wrap one page body in the shared shell.
  * @param {string} title Document title.
- * @param {string} active Nav key of the current page: `test` or `config`.
+ * @param {string} active Nav key of the current page: `test`, `log` or `config`.
  * @param {string} body Page markup.
  * @param {unknown} data Payload exposed as `window.__LOCALAPI_DATA__`.
  * @param {string} script Page script body.
@@ -155,6 +169,7 @@ export function shell(title, active, body, data, script) {
     <div class="brand">${MARK}<span>本地 API 中转</span></div>
     <nav>
       <a href="/"${active === 'test' ? ' class="active"' : ''}>连接测试</a>
+      <a href="/log"${active === 'log' ? ' class="active"' : ''}>日志</a>
       <a href="/config"${active === 'config' ? ' class="active"' : ''}>配置</a>
     </nav>
   </header>
@@ -168,4 +183,18 @@ export function shell(title, active, body, data, script) {
 ${script === '' ? '' : `<script>${script}</script>`}
 </body>
 </html>`
+}
+
+/**
+ * Escape one value for HTML text or an attribute.
+ * @param {unknown} value Value to escape.
+ * @returns {string} escaped text.
+ */
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
 }

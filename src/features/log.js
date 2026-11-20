@@ -1,15 +1,16 @@
 /**
- * Request log: one JSONL record per request, bounded body capture, and size
- * rotation.
+ * Request log: one JSONL record per request, bounded body capture, size
+ * rotation, and the `/log` view model.
  *
  * The log is a plain append-only file next to the plugin-owned config store. A
  * failure to write it is reported once through the Host logger and never
  * changes the HTTP answer.
  */
 
-import { appendFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve as resolvePath } from 'node:path'
+import { RelayError } from '../core/errors.js'
 import { clipText } from '../core/prompt.js'
 
 /** Largest body kept in one request-log record, per direction. */
@@ -89,4 +90,181 @@ export function recordRequest(ctx, options, state, record) {
       ctx.logger.warn(`localapi: request log is unavailable: ${state.logError}`)
     }
   })
+}
+
+/**
+ * One local calendar date as `YYYY-MM-DD`.
+ * @param {Date | string | number} value Instant to format.
+ * @returns {string | undefined} local date, or undefined for an invalid value.
+ */
+export function localDateOf(value) {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return undefined
+  const pad = (part) => String(part).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/**
+ * One local timestamp as `YYYY-MM-DD HH:mm:ss`.
+ * @param {Date | string | number} value Instant to format.
+ * @returns {string} local timestamp, or an empty string when invalid.
+ */
+export function localTimeOf(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (part) => String(part).padStart(2, '0')
+  return `${localDateOf(date)} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/**
+ * Read every request-log record, oldest file first. A torn final line (a request
+ * still being appended) is skipped instead of failing the query.
+ * @param {typeof DEFAULTS} options Resolved plugin config.
+ * @returns {Promise<Record<string, unknown>[]>} records in file order.
+ */
+export async function readLogRecords(options) {
+  const target = logTarget(options)
+  const records = []
+  for (const file of [`${target}.1`, target]) {
+    let text
+    try {
+      text = await readFile(file, 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') continue
+      try {
+        const record = JSON.parse(line)
+        if (record !== null && typeof record === 'object' && !Array.isArray(record)) records.push(record)
+      } catch {
+        // A partially written line is expected while a request is appending.
+      }
+    }
+  }
+  return records
+}
+
+/**
+ * Parse the `/log` query: `limit` (1..200, default 20), `date`
+ * (`YYYY-MM-DD`, default today, meaning "this day and older") and `scope`
+ * (`api` by default, `all` to include the server's own pages).
+ * @param {URLSearchParams} searchParams Request query.
+ * @returns {{limit: number, date: string, scope: string, notice?: string} | {error: string}} query or refusal.
+ */
+export function parseLogQuery(searchParams) {
+  let limit = 20
+  let notice
+  const rawLimit = searchParams.get('limit')
+  if (rawLimit !== null && rawLimit.trim() !== '') {
+    const value = Number(rawLimit)
+    if (!Number.isInteger(value) || value < 1) {
+      return { error: 'limit must be a positive integer no greater than 200' }
+    }
+    if (value > 200) {
+      notice = 'limit 上限是 200，已按 200 处理'
+    }
+    limit = Math.min(value, 200)
+  }
+
+  const rawScope = searchParams.get('scope')
+  const scope = rawScope === null || rawScope.trim() === '' ? 'api' : rawScope.trim()
+  if (scope !== 'api' && scope !== 'all') {
+    return { error: 'scope must be "api" (model traffic only) or "all"' }
+  }
+
+  const rawDate = searchParams.get('date')
+  let date
+  if (rawDate !== null && rawDate.trim() !== '') {
+    const value = rawDate.trim()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return { error: 'date must be formatted as YYYY-MM-DD' }
+    }
+    const parsed = new Date(`${value}T00:00:00`)
+    if (Number.isNaN(parsed.getTime()) || localDateOf(parsed) !== value) {
+      return { error: `date "${value}" is not a real calendar day` }
+    }
+    date = value
+  } else {
+    date = localDateOf(new Date())
+  }
+  return { limit, date, scope, ...(notice === undefined ? {} : { notice }) }
+}
+
+/**
+ * Project one stored record for the log page.
+ * @param {Record<string, unknown>} record Stored record.
+ * @param {string} [date] Precomputed local date.
+ * @returns {Record<string, unknown>} display record.
+ */
+export function presentLogRecord(record, date) {
+  return {
+    time: localTimeOf(record.time),
+    date: date ?? localDateOf(record.time),
+    category: categoryOf(record),
+    method: record.method ?? '',
+    path: record.path ?? '',
+    route: record.route ?? '',
+    status: record.status ?? 0,
+    ok: record.ok === true,
+    ms: record.ms ?? 0,
+    auth: record.auth ?? '',
+    error: typeof record.error?.code === 'string' ? record.error.code : '',
+    request: record.request,
+    response: record.response,
+  }
+}
+
+/**
+ * Classify one stored log record as model traffic or server bookkeeping.
+ * @param {Record<string, unknown>} record Stored record.
+ * @returns {'api' | 'server'} category.
+ */
+export function categoryOf(record) {
+  if (record.category === 'api' || record.category === 'server') return record.category
+  const route = typeof record.route === 'string' ? record.route : ''
+  return /^(openai|anthropic):(chat|messages|models|count_tokens)$/.test(route) ? 'api' : 'server'
+}
+
+/**
+ * Answer one `/log` query. `scope=api` (default) keeps model traffic and hides
+ * the server's own console/health requests; `scope=all` shows everything. Date
+ * filtering walks backwards from the selected local day.
+ * @param {typeof DEFAULTS} options Resolved plugin config.
+ * @param {URLSearchParams} searchParams Request query.
+ * @returns {Promise<Record<string, unknown>>} log view model.
+ */
+export async function queryLog(options, searchParams) {
+  const parsed = parseLogQuery(searchParams)
+  if (parsed.error !== undefined) throw new RelayError(400, parsed.error, 'invalid_request')
+
+  const records = await readLogRecords(options)
+  const datedAll = records
+    .map((record) => ({ record, date: localDateOf(record.time), at: new Date(record.time).getTime() }))
+    .filter((entry) => entry.date !== undefined && !Number.isNaN(entry.at))
+  const apiCount = datedAll.filter((entry) => categoryOf(entry.record) === 'api').length
+  const dated = parsed.scope === 'all'
+    ? datedAll
+    : datedAll.filter((entry) => categoryOf(entry.record) === 'api')
+  dated.sort((left, right) => right.at - left.at)
+
+  const matching = dated.filter((entry) => entry.date <= parsed.date)
+  const earliest = dated.length === 0 ? undefined : dated[dated.length - 1]
+  const target = logTarget(options)
+
+  return {
+    limit: parsed.limit,
+    maxLimit: 200,
+    date: parsed.date,
+    scope: parsed.scope,
+    notice: parsed.notice,
+    total: dated.length,
+    matched: matching.length,
+    apiCount,
+    serverCount: datedAll.length - apiCount,
+    logPath: target,
+    logEnabled: options.logRequests,
+    records: matching.slice(0, parsed.limit).map((entry) => presentLogRecord(entry.record, entry.date)),
+    earliest: earliest === undefined ? undefined : presentLogRecord(earliest.record, earliest.date),
+  }
 }

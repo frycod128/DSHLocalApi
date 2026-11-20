@@ -24,6 +24,8 @@ export function pathSegments(pathname, basePath) {
 /** Browser-console pages, addressable only at the root of the route space. */
 export const CONSOLE_PAGES = {
   config: '/config',
+  log: '/log',
+  logs: '/log',
   info: '/info',
   _test: '/_test',
   _config: '/_config',

@@ -4,4 +4,4 @@
 
 export const PLUGIN_NAME = 'localapi'
 
-export const PLUGIN_VERSION = '26.11.4'
+export const PLUGIN_VERSION = '26.11.5'

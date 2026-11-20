@@ -8,8 +8,8 @@
 - 模型名：默认 **任意非空字符串**，实际模型由 DSH 决定（`modelMode: exact` 时才校验 DSH 模型目录）
 - 只监听 `127.0.0.1`，只接受本机回环请求
 - 每个请求 = 一个新对话；服务本身不保存多轮状态
-- 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
-- 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转
+- 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/log` 是请求日志页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
+- 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转，可用 `/log` 在线查询
 
 ## 启用
 
@@ -50,12 +50,6 @@
 | `logPath` | `""` | 日志文件路径；空字符串表示 `~/.dsh/localapi/requests.jsonl` |
 | `logMaxBytes` | `8388608` | 单个日志文件的大小上限，最小 4096 |
 
-### 请求日志
-
-默认开启。每个请求写一行 JSONL（成功与失败都记），包含时间、方法、路径、状态码、耗时、来源，以及请求体与答复体：每侧最多保留 32 KiB，JSON 保留结构，SSE 保存文本，HTML 页面只记录字节数与内容类型。模型请求还记录 `auth`（`any` / `exact-ok` / `exact-denied` / `missing`）与可选的 `keySource`（`authorization` / `x-api-key`），便于区分放行与拒绝。文件超过 `logMaxBytes` 时，当前文件改名为 `.1` 后重新开始。写日志失败只在 DSH 日志里提示一次，不会改变 HTTP 答复。
-
-本版本没有 `/log` 查看页；需要查看时直接读取该 JSONL 文件。
-
 ## 接口
 
 | 方法与路径 | 说明 |
@@ -66,6 +60,7 @@
 | `GET {basePath}/v1/models` | 模型列表；`anthropic` 前缀下返回 Anthropic 形状 |
 | `GET {basePath}/health`（或 `/health`） | 就绪检查 |
 | `GET /`（或 `{basePath}`） | 浏览器控制台：连接测试页 |
+| `GET /log`（或 `/logs`） | 浏览器控制台：请求日志查询；`?format=json` 返回视图模型 |
 | `GET /config` | 浏览器控制台：配置页 |
 | `POST /_config` | 保存配置：写插件自有存储并就地重绑监听（要求同源请求） |
 | `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode`）与配置存储 |
@@ -90,7 +85,7 @@
 /deepseekharness/proxy/anthropic/v1/messages
 ```
 
-控制台页面只在路由空间根部匹配：`/`、`/config`、`/info`、`/_test`、`/_config`、`/icon.svg`（带 `basePath` 前缀也可以），前面多出的路径段不会被当作控制台页面。不认识的路径返回 404，并在错误信息里给出可用的路由。
+控制台页面只在路由空间根部匹配：`/`、`/log`（`/logs`）、`/config`、`/info`、`/_test`、`/_config`、`/icon.svg`（带 `basePath` 前缀也可以），前面多出的路径段不会被当作控制台页面。不认识的路径返回 404，并在错误信息里给出可用的路由。
 
 ### curl
 
@@ -135,6 +130,38 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 - `count_tokens`：按字符数估算（约 3.5 字符/token），只用于客户端判断上下文占用，不是精确分词结果。
 - 错误：Anthropic 形状 `{"type":"error","error":{"type":"…","message":"…"}}`。
 
+## 请求日志
+
+每个请求都写一行 JSON（`logRequests: true`，默认开），包括失败的请求。位置默认 `~/.dsh/localapi/requests.jsonl`，超过 `logMaxBytes` 后把当前文件改名为 `.1` 并重新开始。模型请求还记录 `auth`（`any` / `exact-ok` / `exact-denied` / `missing`）与可选的 `keySource`（`authorization` / `x-api-key`），便于区分放行与拒绝。
+
+一行记录的形状：
+
+```json
+{"time":"…","method":"POST","path":"/deepseekharness/v1/chat/completions","client":"127.0.0.1",
+ "route":"openai:chat","dialect":"openai","auth":"any","status":200,"ok":true,"ms":1173,
+ "request":{"model":"my-custom-name","messages":[{"role":"user","content":"…"}]},
+ "response":{"id":"chatcmpl-…","choices":[{"message":{"content":"ok"}}]}}
+```
+
+- `request` / `response` 是**原样的请求体与答复体**（每侧最多 32 KiB，超出截断并标 `truncated`）；SSE 记原始事件文本，HTML 控制台页只记字节数。
+- 不记录中间过程：DSH 会话里的工具调用、文件读写、思考过程都不进日志。
+- 失败请求同样有记录，并带 `"error":{"code":…,"message":…}` 与真实 `status`。
+- 写日志失败只记一条 `warn`，不会影响 HTTP 应答。
+
+### 在线查询
+
+`GET http://127.0.0.1:8790/log`（等价 `GET /logs`）打开日志页；加 `?format=json` 返回同样的视图模型。JSON 里返回每个记录的完整视图（请求体/答复体仍受 32 KiB 采集上限），不受页面 1200 字符预览的限制。
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `scope` | `api` | `api` 只看模型请求；`all` 连控制台页、健康检查等服务器自身请求一起显示 |
+| `limit` | `20` | 返回的最新条数，1–200 的整数；大于 200 按 200 处理并在页面提示 |
+| `date` | 今天 | `YYYY-MM-DD`，表示“该本地日期及更早”，从这天往回查 |
+
+每条记录带 `category`（`api` / `server`），页面上的范围选择就是按它过滤；默认视图只含 API 请求，健康检查/控制台访问要切到“全部”才出现。旧版本写入的记录没有 `category` 字段，查看时按 `route` 推导：`openai:chat`、`anthropic:messages`、`*:models`、`*:count_tokens` 归为 API，其余（含控制台与健康检查）归为服务器。
+
+页面会固定显示**日志里最早的一条记录**（跨 `.1` 轮转文件），并给出总条数、当前条件命中条数与本次显示的条数；每条记录可展开查看请求体与答复体（页面里每侧预览 1200 字符，完整内容走 `?format=json`）。
+
 ## 行为
 
 - **过程留在 DSH**：中间的思考、工具调用、文件读写与验证全部发生在 DSH 会话内部，HTTP 只返回**最终答复**（最后一条助手消息的文本）；要查看过程，打开 DSH 里对应的对话即可。
@@ -147,14 +174,13 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 - **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 OpenAI `finish_reason` 为 `length`、Anthropic `stop_reason` 为 `max_tokens`，否则为 `stop` / `end_turn`。响应头 `X-DSH-Session-Id` 给出对应会话 id。
 - **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，缓存命中另列 `cache_read_input_tokens`。
 - **配置**：配置页保存后只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
-- **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。
+- **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示。
 - **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
 
 ## 限制
 
 - 只接受回环请求，且刻意不返回 CORS 头：浏览器页面无法直接调用。
 - 不支持图片/文件输入、多轮上下文、Anthropic 的 tool_use / tool_result 回放（`tool_result` 里的文本会被拼进提示词，工具调用本身不返回给客户端）。
-- 没有 `/log` 查看页：请求日志只是一个 JSONL 文件。
 - 每次请求都会新建一个对话；频繁调用会在默认工作区留下较多会话，可自行归档。
 - 新建的对话在运行结束后仍保持为活动会话（和你在 GUI 里打开过的对话一样），因此高频长期调用会累积会话对象与内存；DSH 不会自动删除会话。
 - 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由（除非开了 `modelMode: exact`，那时只做目录校验）。

@@ -17,6 +17,7 @@ import { chatCompletions } from './features/openai.js'
 import { configPage } from './pages/config.js'
 import { runTest, testPage } from './pages/console.js'
 import { serveIcon } from './pages/icon.js'
+import { logPage } from './pages/log.js'
 
 /**
  * Handle every HTTP request on the relay.
@@ -71,6 +72,10 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
     }
     if (req.method === 'GET' && target.page === '/config') {
       sendHtml(res, configPage(options))
+      return
+    }
+    if (req.method === 'GET' && target.page === '/log') {
+      await logPage(options, url.searchParams, res)
       return
     }
     if (req.method === 'GET' && target.page === '/info') {
