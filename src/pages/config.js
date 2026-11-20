@@ -16,10 +16,12 @@ const CONFIG_BODY = `
     <form id="form" autocomplete="off">
       <div class="field number"><label for="port">端口</label><input id="port" name="port" type="number" min="0" max="65535" step="1"><div class="hint">0–65535，<code>0</code> 表示由系统分配（就地重绑时沿用当前端口）。修改后服务改在新端口监听，页面自动跳转。</div></div>
       <div class="field"><label for="basePath">路径前缀</label><input id="basePath" name="basePath" type="text" spellcheck="false"><div class="hint">base_url 的路径部分，例如 <code>/deepseekharness</code>。</div></div>
-      <div class="field"><label for="apiKey">API 密钥</label><input id="apiKey" name="apiKey" type="text" spellcheck="false" class="mono"><div class="hint">客户端必须以 <code>Authorization: Bearer</code> 或 <code>x-api-key</code> 精确匹配。清空则回落到 Loader 行或内置占位值；在配置文件里显式写 <code>""</code> 才表示不校验。</div></div>
+      <div class="field"><label for="apiKey">API 密钥</label><input id="apiKey" name="apiKey" type="text" spellcheck="false" class="mono"><div class="hint">精确模式（<code>exact</code>）下必须完全匹配的值；任意模式（默认 <code>any</code>）下只用作文档里的占位示例。清空则回落到 Loader 行或内置值。</div></div>
+      <div class="field"><label for="apiKeyMode">密钥校验</label><select id="apiKeyMode" name="apiKeyMode"><option value="any">any（任意非空字符串均可）</option><option value="exact">exact（必须等于上面的密钥）</option></select><div class="hint">默认 <code>any</code>：任何非空的 <code>Authorization: Bearer …</code> 或 <code>x-api-key</code> 都放行；<code>exact</code> 才是精确匹配（要求密钥非空）。</div></div>
+      <div class="field"><label for="modelMode">模型名匹配</label><select id="modelMode" name="modelMode"><option value="any">any（任意非空字符串，模型由 DSH 决定）</option><option value="exact">exact（必须在 DSH 的模型目录里）</option></select><div class="hint">默认 <code>any</code>：请求里的 <code>model</code> 只回显；<code>exact</code> 会按 DSH 模型目录校验，目录外的模型名返回 400 并列出可用 id。</div></div>
       <div class="field"><label for="workspacePath">工作区目录</label><input id="workspacePath" name="workspacePath" type="text" spellcheck="false" class="mono"><div class="hint">留空使用 DSH 默认工作区；填写时必须是已存在的绝对目录。</div></div>
       <div class="field"><label for="agentPreset">Agent 预设</label><input id="agentPreset" name="agentPreset" type="text" spellcheck="false"><div class="hint">留空使用 DSH 默认预设，例如 <code>standard</code>。</div></div>
-      <div class="field"><label for="modelName">模型名（回显）</label><input id="modelName" name="modelName" type="text" spellcheck="false"><div class="hint">只影响模型列表（OpenAI / Anthropic 形状）与响应里的 <code>model</code> 字段，实际模型始终由 DSH 会话决定。</div></div>
+      <div class="field"><label for="modelName">模型名（回显）</label><input id="modelName" name="modelName" type="text" spellcheck="false"><div class="hint">任意模式下请求未带 <code>model</code> 时回显它，也是没有模型目录时的列表项；实际模型始终由 DSH 会话决定。</div></div>
       <div class="field"><label for="sandboxMode">沙箱模式</label><select id="sandboxMode" name="sandboxMode"><option value="workspace-write">workspace-write（工作区内修改）</option><option value="read-only">read-only（只读）</option><option value="danger-full-access">danger-full-access（完全访问）</option></select><div class="hint">会话的沙箱模式；默认「工作区内修改」。</div></div>
       <div class="field"><label for="approvalPolicy">审批策略</label><select id="approvalPolicy" name="approvalPolicy"><option value="never">never（越权直接拒绝，适合后台）</option><option value="ask">ask（需要有人应答，否则失败关闭）</option></select><div class="hint">默认 <code>never</code>：无人值守时不等待审批。</div></div>
       <div class="field number"><label for="requestTimeoutMs">单次超时（ms）</label><input id="requestTimeoutMs" name="requestTimeoutMs" type="number" min="1000" step="1000"><div class="hint">超时会取消该回合并返回 504。</div></div>
@@ -40,7 +42,7 @@ const CONFIG_SCRIPT = `
 const data = window.__LOCALAPI_DATA__ || {};
 const config = data.config || {};
 const $ = (id) => document.getElementById(id);
-const FIELDS = ['port','basePath','apiKey','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes'];
+const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes'];
 const NUMBERS = new Set(['port','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logMaxBytes']);
 const BOOLEANS = new Set(['logRequests']);
 
@@ -132,6 +134,8 @@ export function configPage(options) {
       port: options.port,
       basePath: options.basePath,
       apiKey: options.apiKey,
+      apiKeyMode: options.apiKeyMode,
+      modelMode: options.modelMode,
       workspacePath: options.workspacePath ?? '',
       agentPreset: options.agentPreset ?? '',
       modelName: options.modelName ?? '',

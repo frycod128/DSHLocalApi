@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { RelayError } from '../core/errors.js'
 import { readJsonObject, sendJson, sse } from '../core/http.js'
-import { deploymentModel } from '../core/models.js'
+import { selectModel } from '../core/models.js'
 import { buildPrompt } from '../core/prompt.js'
 import { runConversation } from '../core/session.js'
 
@@ -60,7 +60,7 @@ export function writeStream(res, payload) {
  * Handle one pre-authorized Chat Completions request.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, port?: number}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, port?: number, modelsCache?: {at: number, ids: string[]}}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response.
  */
@@ -72,7 +72,8 @@ export async function chatCompletions(ctx, options, state, req, res) {
   const streaming = body.stream === true
   const includeUsage = streaming && body.stream_options?.include_usage === true
   const requestedModel = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
-  const model = requestedModel ?? deploymentModel(ctx, options)
+  const selection = await selectModel(ctx, options, state, requestedModel)
+  const model = selection.model
 
   if (options.maxConcurrentRuns > 0 && state.running >= options.maxConcurrentRuns) {
     res.setHeader('retry-after', '2')

@@ -16,7 +16,7 @@ import { resolveOptions } from '../core/options.js'
 
 /** Config keys the browser console may persist. */
 export const EDITABLE_KEYS = [
-  'port', 'basePath', 'apiKey', 'workspacePath', 'agentPreset', 'modelName',
+  'port', 'basePath', 'apiKey', 'apiKeyMode', 'modelMode', 'workspacePath', 'agentPreset', 'modelName',
   'sandboxMode', 'approvalPolicy', 'requestTimeoutMs', 'maxBodyBytes', 'maxConcurrentRuns',
   'logRequests', 'logPath', 'logMaxBytes',
 ]
@@ -131,6 +131,21 @@ export function withoutDefaults(submitted, base) {
 }
 
 /**
+ * Resolve one config layer, reporting a rejected setting as a 400 instead of an
+ * internal error: a config page save the user can correct must not look like a
+ * relay failure.
+ * @param {unknown} config Raw config layer.
+ * @returns {typeof DEFAULTS} resolved options.
+ */
+function resolveConfigOrReject(config) {
+  try {
+    return resolveOptions(config)
+  } catch (error) {
+    throw new RelayError(400, error instanceof Error ? error.message : String(error), 'invalid_config')
+  }
+}
+
+/**
  * Keep only submitted config keys, validate them, and normalize the two values
  * this plugin derives (path prefix and port).
  * @param {Record<string, unknown>} body Submitted form values.
@@ -150,7 +165,7 @@ export function pickConfig(body) {
     }
     picked[key] = value
   }
-  const resolved = resolveOptions(picked)
+  const resolved = resolveConfigOrReject(picked)
   // Normalize only the values the form actually submitted; an omitted field
   // keeps following its base-layer value.
   if (picked.basePath !== undefined) picked.basePath = resolved.basePath
@@ -164,7 +179,8 @@ export function pickConfig(body) {
  *
  * Only submitted settings that differ from the effective defaults are written,
  * so a field cleared in the browser falls back to the Loader row or the
- * built-in default instead of pinning the value it showed.
+ * built-in default instead of pinning the value it showed. A value the config
+ * schema rejects is answered as a 400 before anything is written.
  *
  * The response is written before the rebind starts: applying a new config
  * closes the listener that served the request, so the page must already hold
@@ -191,7 +207,7 @@ export async function saveConfig(ctx, options, state, req, res, reload) {
 
   const submitted = pickConfig(body)
   const overrides = withoutDefaults(submitted, state.baseOptions)
-  const resolved = resolveOptions({ ...state.baseOptions, ...overrides })
+  const resolved = resolveConfigOrReject({ ...state.baseOptions, ...overrides })
   // A blank port field keeps the configured port (0 means "any free port", so
   // the bound port is not the configured value). Only a concrete new port needs
   // the page to follow the listener; when the config says 0 the rebind keeps the

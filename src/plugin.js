@@ -32,6 +32,7 @@ export async function apply(ctx, config) {
       workspaceId: undefined,
       running: 0,
       port: undefined,
+      modelsCache: undefined,
       logQueue: undefined,
       logBytes: undefined,
       logFile: undefined,

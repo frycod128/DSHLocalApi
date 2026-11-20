@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import { RelayError } from '../core/errors.js'
 import { readJsonObject, sendJson } from '../core/http.js'
-import { deploymentModel } from '../core/models.js'
+import { selectModel } from '../core/models.js'
 import { anthropicPrompt, anthropicUsage } from '../core/prompt.js'
 import { runConversation } from '../core/session.js'
 
@@ -138,7 +138,7 @@ export async function countTokens(ctx, options, req, res) {
  * Handle one Anthropic Messages request, the Claude-compatible dialect.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, port?: number}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, port?: number, modelsCache?: {at: number, ids: string[]}}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response to write.
  */
@@ -147,7 +147,8 @@ export async function anthropicMessages(ctx, options, state, req, res) {
   const prompt = anthropicPrompt(body)
   const streaming = body.stream === true
   const requestedModel = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
-  const model = requestedModel ?? deploymentModel(ctx, options)
+  const selection = await selectModel(ctx, options, state, requestedModel)
+  const model = selection.model
 
   if (options.maxConcurrentRuns > 0 && state.running >= options.maxConcurrentRuns) {
     res.setHeader('retry-after', '2')

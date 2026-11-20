@@ -4,13 +4,13 @@
  */
 
 import http from 'node:http'
-import { timingSafeEqual } from 'node:crypto'
 import { RelayError, errorBody } from './core/errors.js'
 import { sendHtml, sendJson } from './core/http.js'
-import { listModels } from './core/models.js'
+import { deploymentModel, listModels } from './core/models.js'
 import { API_OPERATIONS, isLoopback, resolveTarget } from './core/router.js'
 import { PLUGIN_NAME, PLUGIN_VERSION } from './core/version.js'
 import { anthropicErrorBody, anthropicMessages, countTokens } from './features/anthropic.js'
+import { authorizeRequest } from './features/auth.js'
 import { saveConfig, storePath } from './features/config.js'
 import { LOG_BODY_LIMIT, capturedBody, logTarget, recordRequest } from './features/log.js'
 import { chatCompletions } from './features/openai.js'
@@ -19,35 +19,10 @@ import { runTest, testPage } from './pages/console.js'
 import { serveIcon } from './pages/icon.js'
 
 /**
- * Compare one presented key with the configured placeholder without leaking
- * length-independent timing.
- * @param {http.IncomingMessage} req Request headers.
- * @param {string} apiKey Configured key; an empty string disables the check.
- * @returns {boolean} whether the request is authorized.
- */
-function authorized(req, apiKey) {
-  if (apiKey === '') return true
-  let token
-  const header = req.headers.authorization
-  if (typeof header === 'string') {
-    const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-    if (match !== null) token = match[1].trim()
-  }
-  if (token === undefined) {
-    const key = req.headers['x-api-key']
-    if (typeof key === 'string') token = key.trim()
-  }
-  if (token === undefined) return false
-  const presented = Buffer.from(token)
-  const expected = Buffer.from(apiKey)
-  return presented.length === expected.length && timingSafeEqual(presented, expected)
-}
-
-/**
  * Handle every HTTP request on the relay.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response.
  * @param {Record<string, unknown>} log Request log record this handler annotates.
@@ -118,6 +93,9 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
           conversation: 'one new conversation per request',
           sandboxMode: options.sandboxMode,
           approvalPolicy: options.approvalPolicy,
+          apiKeyMode: options.apiKeyMode,
+          modelMode: options.modelMode,
+          model: deploymentModel(ctx, options),
           configStore: storePath(),
           requestLog: options.logRequests ? logTarget(options) : 'disabled',
         },
@@ -135,13 +113,23 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
     throw new RelayError(404, `no route for ${req.method} ${url.pathname}`, 'not_found')
   }
 
-  // Auth is the exact `apiKey` comparison; an empty configured key disables it.
-  if (!authorized(req, options.apiKey)) {
-    throw new RelayError(401, 'invalid API key: send "Authorization: Bearer <apiKey>"', 'invalid_api_key')
+  // Auth is the `apiKeyMode` decision: `any` accepts every non-empty credential,
+  // `exact` compares the presented key against `apiKey`.
+  const auth = authorizeRequest(req, options)
+  log.auth = auth.mode === 'exact' ? (auth.ok ? 'exact-ok' : 'exact-denied') : (auth.ok ? 'any' : 'missing')
+  if (auth.source !== undefined) log.keySource = auth.source
+  if (!auth.ok) {
+    throw new RelayError(
+      401,
+      options.apiKeyMode === 'exact'
+        ? 'invalid API key'
+        : 'missing API key: send "Authorization: Bearer <any non-empty string>" or "x-api-key: <any non-empty string>"',
+      'invalid_api_key',
+    )
   }
 
   if (req.method === 'GET' && target.operation === 'models') {
-    listModels(ctx, options, res, target.dialect)
+    await listModels(ctx, options, state, res, target.dialect)
     return
   }
   if (req.method === 'POST' && target.operation === 'count_tokens') {
@@ -294,7 +282,7 @@ export async function startRelay(ctx, runtime) {
   state.port = typeof address === 'object' && address !== null ? address.port : options.port
   ctx.logger.info(
     `localapi: OpenAI/Anthropic-compatible relay listening on http://127.0.0.1:${state.port}${options.basePath} `
-    + `(sandbox ${options.sandboxMode}, approval ${options.approvalPolicy})`,
+    + `(sandbox ${options.sandboxMode}, approval ${options.approvalPolicy}, key ${options.apiKeyMode}, model ${options.modelMode})`,
   )
   return server
 }

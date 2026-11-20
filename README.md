@@ -4,7 +4,8 @@
 
 - 默认地址：`http://127.0.0.1:8790/deepseekharness`
 - Claude 兼容地址：`http://127.0.0.1:8790/deepseekharness/anthropic`（`POST /v1/messages`）
-- 占位密钥：`sk-localapikey`（`Authorization: Bearer sk-localapikey`）
+- 密钥：默认 **任意非空字符串** 即可（`apiKeyMode: exact` 时才精确比对 `sk-localapikey`）
+- 模型名：默认 **任意非空字符串**，实际模型由 DSH 决定（`modelMode: exact` 时才校验 DSH 模型目录）
 - 只监听 `127.0.0.1`，只接受本机回环请求
 - 每个请求 = 一个新对话；服务本身不保存多轮状态
 - 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
@@ -34,10 +35,12 @@
 |---|---|---|
 | `port` | `8790` | 监听端口，`0` 表示由系统分配；配置页就地重绑时会沿用当前已绑定的端口 |
 | `basePath` | `/deepseekharness` | URL 前缀，即 base_url 的路径部分 |
-| `apiKey` | `sk-localapikey` | 请求必须携带的密钥；设为 `""` 时不校验 |
+| `apiKey` | `sk-localapikey` | `exact` 模式下要求完全匹配的值；`any` 模式下只是文档里的占位示例 |
+| `apiKeyMode` | `any` | `any`：任何非空的 `Authorization: Bearer …` 或 `x-api-key` 都放行；`exact`：必须等于 `apiKey`，且 `apiKey` 不能为空 |
+| `modelMode` | `any` | `any`：请求里的 `model` 只回显，模型由 DSH 决定；`exact`：必须是 DSH 模型目录里的 id |
 | `workspacePath` | 未设置 | 指定对话所在目录；未设置时使用 DSH 的默认工作区 |
 | `agentPreset` | 未设置 | 指定 Agent 预设；未设置时使用 DSH 默认预设 |
-| `modelName` | 未设置 | 仅影响 `GET /v1/models` 与响应里的 `model` 字段；实际模型始终是 DSH 当前默认模型 |
+| `modelName` | 未设置 | `any` 模式下请求未带 `model` 时的回显值，也是没有模型目录时的列表项；实际模型始终是 DSH 当前默认模型 |
 | `sandboxMode` | `workspace-write` | 沙箱模式：`read-only` / `workspace-write` / `danger-full-access` |
 | `approvalPolicy` | `never` | 审批策略：`never` 表示越权操作直接拒绝、不弹窗；`ask` 需要有人应答，否则会以“需要输入”结束 |
 | `requestTimeoutMs` | `600000` | 单次运行的等待上限，超时会取消该回合并返回 504 |
@@ -49,7 +52,7 @@
 
 ### 请求日志
 
-默认开启。每个请求写一行 JSONL（成功与失败都记），包含时间、方法、路径、状态码、耗时、来源，以及请求体与答复体：每侧最多保留 32 KiB，JSON 保留结构，SSE 保存文本，HTML 页面只记录字节数与内容类型。文件超过 `logMaxBytes` 时，当前文件改名为 `.1` 后重新开始。写日志失败只在 DSH 日志里提示一次，不会改变 HTTP 答复。
+默认开启。每个请求写一行 JSONL（成功与失败都记），包含时间、方法、路径、状态码、耗时、来源，以及请求体与答复体：每侧最多保留 32 KiB，JSON 保留结构，SSE 保存文本，HTML 页面只记录字节数与内容类型。模型请求还记录 `auth`（`any` / `exact-ok` / `exact-denied` / `missing`）与可选的 `keySource`（`authorization` / `x-api-key`），便于区分放行与拒绝。文件超过 `logMaxBytes` 时，当前文件改名为 `.1` 后重新开始。写日志失败只在 DSH 日志里提示一次，不会改变 HTTP 答复。
 
 本版本没有 `/log` 查看页；需要查看时直接读取该 JSONL 文件。
 
@@ -65,9 +68,9 @@
 | `GET /`（或 `{basePath}`） | 浏览器控制台：连接测试页 |
 | `GET /config` | 浏览器控制台：配置页 |
 | `POST /_config` | 保存配置：写插件自有存储并就地重绑监听（要求同源请求） |
-| `GET /info` | 发现文档 JSON：地址、端点、配置存储与日志目标 |
+| `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode`）与配置存储 |
 
-浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）与 `POST /_config`（保存配置）另外要求同源请求，因此第三方页面无法驱动。下面这些 API 接口仍需密钥。
+浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）与 `POST /_config`（保存配置）另外要求同源请求，因此第三方页面无法驱动。其余 API 接口按 `apiKeyMode` 校验凭据。
 
 ### 路径匹配
 
@@ -145,7 +148,7 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 - **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，缓存命中另列 `cache_read_input_tokens`。
 - **配置**：配置页保存后只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
 - **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。
-- **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥错误 → 401；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
+- **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
 
 ## 限制
 
@@ -154,7 +157,7 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 - 没有 `/log` 查看页：请求日志只是一个 JSONL 文件。
 - 每次请求都会新建一个对话；频繁调用会在默认工作区留下较多会话，可自行归档。
 - 新建的对话在运行结束后仍保持为活动会话（和你在 GUI 里打开过的对话一样），因此高频长期调用会累积会话对象与内存；DSH 不会自动删除会话。
-- 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由。
+- 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由（除非开了 `modelMode: exact`，那时只做目录校验）。
 
 ## 排错
 
@@ -163,7 +166,10 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 | 启动失败，日志 `cannot listen on 127.0.0.1:8790` | 端口被占用，改 `port` 或结束占用进程 |
 | 配置页保存后提示新地址未就绪 | 新端口被占用；改回原端口，或检查 DSH 日志 |
 | `503 no default workspace is available` | 该配置里没有可用的默认工作区，设置 `workspacePath` 为已存在的绝对目录 |
-| `401 invalid API key` | 请求头需为 `Authorization: Bearer <apiKey>`（或 `x-api-key`） |
+| `401 invalid API key` / `missing API key` | `apiKeyMode: exact` 时需 `Authorization: Bearer <apiKey>` 或 `x-api-key: <apiKey>`；`any` 时只需任意非空值 |
+| `400 model "…" is not offered` | `modelMode: exact` 下只接受 DSH 模型目录里的 id，错误信息会列出可用值 |
+| `400 "model" is required in exact model mode` | `exact` 模式下必须显式给 `model` |
+| `400 localapi: "apiKeyMode: exact" needs a non-empty "apiKey"` | `exact` 模式必须同时配置非空的 `apiKey` |
 | `404 no endpoint for …` | 路径末尾没命中端点；参考“路径匹配”一节 |
 | `504` | 任务过长，调大 `requestTimeoutMs` 或简化提示词 |
 | `409 input_required` | 运行中需要人工输入/审批，改用 `approvalPolicy: never` 或简化任务 |

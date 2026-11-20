@@ -171,11 +171,13 @@ export async function testPage(ctx, options, state) {
   return renderTestPage({
     apiBase: origin,
     anthropicBase: `${origin}/anthropic`,
-    apiKey: options.apiKey === ''
-      ? '未校验（任何密钥均可）'
-      : options.apiKey === 'sk-localapikey' ? 'sk-localapikey（占位）' : '已设置（不显示）',
+    apiKey: options.apiKeyMode === 'any'
+      ? '任意非空字符串均可（未校验）'
+      : options.apiKey === 'sk-localapikey' ? 'sk-localapikey（精确匹配）' : '已设置（精确匹配，不显示）',
     workspace: workspace.error !== undefined ? workspace.error : `${workspace.title} — ${workspace.path}`,
-    model: deploymentModel(ctx, options),
+    model: options.modelMode === 'any'
+      ? `${deploymentModel(ctx, options)}（任意 model 名都回显，实际由 DSH 决定）`
+      : `${deploymentModel(ctx, options)}（必须命中 DSH 模型目录）`,
     permissions: `${options.sandboxMode} · 审批 ${options.approvalPolicy}`,
     limits: `并发 ${options.maxConcurrentRuns === 0 ? '不限' : options.maxConcurrentRuns} · 超时 ${Math.round(options.requestTimeoutMs / 1000)} 秒`,
     logPath: options.logRequests
