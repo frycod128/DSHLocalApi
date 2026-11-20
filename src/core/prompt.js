@@ -131,3 +131,76 @@ export function toOpenAiUsage(events) {
     ...(cached > 0 ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
   }
 }
+
+/**
+ * Flatten Anthropic message content (a string, or blocks) into plain text.
+ * @param {unknown} content Content value.
+ * @returns {string} concatenated text.
+ */
+export function anthropicText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts = []
+  for (const block of content) {
+    if (block === null || typeof block !== 'object') continue
+    if (block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text)
+    } else if (block.type === 'tool_result') {
+      const nested = anthropicText(block.content)
+      if (nested !== '') parts.push(nested)
+    }
+  }
+  return parts.join('\n')
+}
+
+/**
+ * The last user message of an Anthropic request.
+ * @param {unknown} body Parsed request body.
+ * @returns {Record<string, unknown> | undefined} last user message.
+ */
+export function lastAnthropicUser(body) {
+  const messages = body?.messages
+  if (!Array.isArray(messages)) return undefined
+  let found
+  for (const message of messages) {
+    if (message !== null && typeof message === 'object' && message.role === 'user') found = message
+  }
+  return found
+}
+
+/**
+ * Reduce one Anthropic Messages request to the single prompt this relay runs.
+ * The relay keeps no conversation state, so only the last user message is
+ * forwarded; the top-level `system` instruction leads it verbatim.
+ * @param {unknown} body Parsed request body.
+ * @returns {string} prompt.
+ */
+export function anthropicPrompt(body) {
+  const system = body?.system === undefined ? '' : anthropicText(body.system).trim()
+  let user = ''
+  const messages = Array.isArray(body?.messages) ? body.messages : []
+  for (const message of messages) {
+    if (message === null || typeof message !== 'object' || message.role !== 'user') continue
+    const text = anthropicText(message.content).trim()
+    if (text !== '') user = text
+  }
+  if (user === '') {
+    throw new RelayError(400, 'the request carries no non-empty user message', 'invalid_request')
+  }
+  return system === '' ? user : `${system}\n\n${user}`
+}
+
+/**
+ * Map one run's OpenAI-shaped usage onto Anthropic's token fields.
+ * @param {{prompt_tokens?: number, completion_tokens?: number, prompt_tokens_details?: {cached_tokens?: number}}} [usage] Usage.
+ * @returns {{input_tokens: number, output_tokens: number, cache_read_input_tokens?: number} | undefined} usage.
+ */
+export function anthropicUsage(usage) {
+  if (usage === undefined) return undefined
+  const cached = usage.prompt_tokens_details?.cached_tokens ?? 0
+  return {
+    input_tokens: Math.max(0, (usage.prompt_tokens ?? 0) - cached),
+    output_tokens: usage.completion_tokens ?? 0,
+    ...(cached > 0 ? { cache_read_input_tokens: cached } : {}),
+  }
+}

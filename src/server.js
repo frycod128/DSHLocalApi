@@ -7,9 +7,10 @@ import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { RelayError, errorBody } from './core/errors.js'
 import { sendHtml, sendJson } from './core/http.js'
-import { deploymentModel } from './core/models.js'
-import { isLoopback, routeOf } from './core/router.js'
+import { listModels } from './core/models.js'
+import { API_OPERATIONS, isLoopback, resolveTarget } from './core/router.js'
 import { PLUGIN_NAME, PLUGIN_VERSION } from './core/version.js'
+import { anthropicErrorBody, anthropicMessages, countTokens } from './features/anthropic.js'
 import { saveConfig, storePath } from './features/config.js'
 import { LOG_BODY_LIMIT, capturedBody, logTarget, recordRequest } from './features/log.js'
 import { chatCompletions } from './features/openai.js'
@@ -57,88 +58,102 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
     throw new RelayError(403, 'this relay accepts loopback clients only', 'forbidden')
   }
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-  const route = routeOf(url.pathname, options.basePath)
-  log.route = route === '' ? '/' : route
+  const target = resolveTarget(url.pathname, options.basePath)
+  if (target === undefined) {
+    throw new RelayError(
+      404,
+      `no endpoint for ${req.method} ${url.pathname}; try ${options.basePath}/v1/chat/completions `
+      + `or ${options.basePath}/anthropic/v1/messages`,
+      'not_found',
+    )
+  }
+  // The log names the addressed operation in one field: `openai:chat`,
+  // `anthropic:messages`, `console:/config`, and so on.
+  log.route = target.kind === 'console' ? `console:${target.page}` : `${target.dialect}:${target.operation}`
+  log.dialect = target.kind === 'console' ? 'console' : target.dialect
+  log.category = target.kind === 'api' && API_OPERATIONS.has(target.operation) ? 'api' : 'server'
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, { allow: 'GET, POST, OPTIONS' })
     res.end()
     return
   }
-  if (req.method === 'GET' && route === '/health') {
+  if (target.kind === 'api' && target.operation === 'health' && req.method === 'GET') {
     sendJson(res, 200, { ok: true, name: PLUGIN_NAME, version: PLUGIN_VERSION })
-    return
-  }
-  if (req.method === 'GET' && route === '/info') {
-    sendJson(res, 200, {
-      name: PLUGIN_NAME,
-      version: PLUGIN_VERSION,
-      protocol: 'openai-chat-completions',
-      baseUrl: `http://127.0.0.1:${state.port ?? options.port}${options.basePath}`,
-      endpoints: {
-        chatCompletions: `${options.basePath}/v1/chat/completions`,
-        models: `${options.basePath}/v1/models`,
-        health: `${options.basePath}/health`,
-        console: '/',
-        config: '/config',
-        icon: '/icon.svg',
-      },
-      behavior: {
-        workspace: 'default workspace',
-        conversation: 'one new conversation per request',
-        sandboxMode: options.sandboxMode,
-        approvalPolicy: options.approvalPolicy,
-        configStore: storePath(),
-        requestLog: options.logRequests ? logTarget(options) : 'disabled',
-      },
-    })
     return
   }
 
   // Browser console: loopback only, no API key (a browser cannot send one), and
   // its state-changing endpoints additionally require a same-origin request.
-  if (req.method === 'GET' && (route === '/' || route === '')) {
-    sendHtml(res, await testPage(ctx, options, state))
-    return
-  }
-  if (req.method === 'GET' && route === '/config') {
-    sendHtml(res, configPage(options))
-    return
-  }
-  if (req.method === 'GET' && route === '/icon.svg') {
-    await serveIcon(res)
-    return
-  }
-  if (req.method === 'POST' && route === '/_test') {
-    await runTest(ctx, options, state, req, res)
-    return
-  }
-  if (req.method === 'POST' && route === '/_config') {
-    await saveConfig(ctx, options, state, req, res, reload)
-    return
-  }
-
-  // Only two API operations exist in this version. Check the route before the
-  // key so an unknown path answers 404 instead of claiming an auth failure.
-  const isApiRoute = (req.method === 'GET' && route === '/v1/models')
-    || (req.method === 'POST' && route === '/v1/chat/completions')
-  if (!isApiRoute) {
+  if (target.kind === 'console') {
+    if (req.method === 'GET' && target.page === '/icon.svg') {
+      await serveIcon(res)
+      return
+    }
+    if (req.method === 'GET' && target.page === '/') {
+      sendHtml(res, await testPage(ctx, options, state))
+      return
+    }
+    if (req.method === 'GET' && target.page === '/config') {
+      sendHtml(res, configPage(options))
+      return
+    }
+    if (req.method === 'GET' && target.page === '/info') {
+      sendJson(res, 200, {
+        name: PLUGIN_NAME,
+        version: PLUGIN_VERSION,
+        protocol: 'openai-chat-completions',
+        baseUrl: `http://127.0.0.1:${state.port ?? options.port}${options.basePath}`,
+        endpoints: {
+          chatCompletions: `${options.basePath}/v1/chat/completions`,
+          models: `${options.basePath}/v1/models`,
+          anthropicMessages: `${options.basePath}/anthropic/v1/messages`,
+          health: `${options.basePath}/health`,
+          console: '/',
+          config: '/config',
+          icon: '/icon.svg',
+        },
+        behavior: {
+          workspace: 'default workspace',
+          conversation: 'one new conversation per request',
+          sandboxMode: options.sandboxMode,
+          approvalPolicy: options.approvalPolicy,
+          configStore: storePath(),
+          requestLog: options.logRequests ? logTarget(options) : 'disabled',
+        },
+      })
+      return
+    }
+    if (req.method === 'POST' && target.page === '/_test') {
+      await runTest(ctx, options, state, req, res)
+      return
+    }
+    if (req.method === 'POST' && target.page === '/_config') {
+      await saveConfig(ctx, options, state, req, res, reload)
+      return
+    }
     throw new RelayError(404, `no route for ${req.method} ${url.pathname}`, 'not_found')
   }
+
+  // Auth is the exact `apiKey` comparison; an empty configured key disables it.
   if (!authorized(req, options.apiKey)) {
     throw new RelayError(401, 'invalid API key: send "Authorization: Bearer <apiKey>"', 'invalid_api_key')
   }
 
-  if (req.method === 'GET' && route === '/v1/models') {
-    const id = deploymentModel(ctx, options)
-    sendJson(res, 200, {
-      object: 'list',
-      data: [{ id, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'deepseek-harness' }],
-    })
+  if (req.method === 'GET' && target.operation === 'models') {
+    listModels(ctx, options, res, target.dialect)
     return
   }
-  if (req.method === 'POST' && route === '/v1/chat/completions') {
+  if (req.method === 'POST' && target.operation === 'count_tokens') {
+    await countTokens(ctx, options, req, res)
+    return
+  }
+  if (req.method === 'POST' && target.operation === 'chat') {
     await chatCompletions(ctx, options, state, req, res)
+    return
+  }
+  if (req.method === 'POST' && target.operation === 'messages') {
+    await anthropicMessages(ctx, options, state, req, res)
     return
   }
   throw new RelayError(404, `no route for ${req.method} ${url.pathname}`, 'not_found')
@@ -160,6 +175,7 @@ export async function startRelay(ctx, runtime) {
       path: req.url,
       client: req.socket.remoteAddress,
       route: 'unknown',
+      dialect: 'unknown',
     }
 
     // Capture the exact bytes on both sides: the log holds the request body the
@@ -246,7 +262,7 @@ export async function startRelay(ctx, runtime) {
         finalize(failure)
         return
       }
-      sendJson(res, failure.status, errorBody(failure))
+      sendJson(res, failure.status, log.dialect === 'anthropic' ? anthropicErrorBody(failure) : errorBody(failure))
       finalize(failure)
     })
   })
@@ -277,7 +293,7 @@ export async function startRelay(ctx, runtime) {
   const address = server.address()
   state.port = typeof address === 'object' && address !== null ? address.port : options.port
   ctx.logger.info(
-    `localapi: OpenAI-compatible relay listening on http://127.0.0.1:${state.port}${options.basePath} `
+    `localapi: OpenAI/Anthropic-compatible relay listening on http://127.0.0.1:${state.port}${options.basePath} `
     + `(sandbox ${options.sandboxMode}, approval ${options.approvalPolicy})`,
   )
   return server

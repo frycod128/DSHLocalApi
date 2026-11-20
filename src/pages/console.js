@@ -17,9 +17,10 @@ const INDEX_BODY = `
     <div class="status" id="status"><span class="dot" id="dot"></span><span id="statusText">正在检查…</span><small id="statusHint"></small></div>
     <dl class="kv">
       <dt>base_url</dt><dd><div class="row"><code id="apiBase"></code><button class="link" id="copyBase" type="button">复制</button></div></dd>
+      <dt>Claude 兼容</dt><dd><div class="row"><code id="anthropicBase"></code><button class="link" id="copyAnthropic" type="button">复制</button></div></dd>
       <dt>API 密钥</dt><dd id="apiKey"></dd>
-      <dt>工作区</dt><dd id="workspace"></dd>
       <dt>模型</dt><dd id="model"></dd>
+      <dt>工作区</dt><dd id="workspace"></dd>
       <dt>权限</dt><dd id="permissions"></dd>
       <dt>并发 / 超时</dt><dd id="limits"></dd>
       <dt>请求日志</dt><dd id="logPath"></dd>
@@ -46,6 +47,7 @@ const $ = (id) => document.getElementById(id);
 const setText = (id, value) => { $(id).textContent = value; };
 
 setText('apiBase', data.apiBase || '');
+setText('anthropicBase', data.anthropicBase || '');
 $('apiKey').textContent = data.apiKey || '';
 setText('workspace', data.workspace || '');
 setText('model', data.model || '');
@@ -54,19 +56,22 @@ setText('limits', data.limits || '');
 setText('logPath', data.logPath || '已关闭');
 $('prompt').value = data.testPrompt || '只回复两个字符：ok';
 
-$('copyBase').addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(data.apiBase || '');
-    $('copyBase').textContent = '已复制';
-    setTimeout(() => { $('copyBase').textContent = '复制'; }, 1200);
-  } catch {
+function copyFrom(id, button) {
+  const text = ($(id).textContent || '').trim();
+  navigator.clipboard.writeText(text).then(() => {
+    button.textContent = '已复制';
+    setTimeout(() => { button.textContent = '复制'; }, 1200);
+  }).catch(() => {
     const range = document.createRange();
-    range.selectNodeContents($('apiBase'));
+    range.selectNodeContents($(id));
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-  }
-});
+  });
+}
+
+$('copyBase').addEventListener('click', () => copyFrom('apiBase', $('copyBase')));
+$('copyAnthropic').addEventListener('click', () => copyFrom('anthropicBase', $('copyAnthropic')));
 
 function setStatus(ok, text, hint) {
   $('dot').className = 'dot ' + (ok ? 'ok' : 'bad');
@@ -162,8 +167,10 @@ export async function workspaceForDisplay(ctx, options, state) {
  */
 export async function testPage(ctx, options, state) {
   const workspace = await workspaceForDisplay(ctx, options, state)
+  const origin = `http://127.0.0.1:${state.port ?? options.port}${options.basePath}`
   return renderTestPage({
-    apiBase: `http://127.0.0.1:${state.port ?? options.port}${options.basePath}`,
+    apiBase: origin,
+    anthropicBase: `${origin}/anthropic`,
     apiKey: options.apiKey === ''
       ? '未校验（任何密钥均可）'
       : options.apiKey === 'sk-localapikey' ? 'sk-localapikey（占位）' : '已设置（不显示）',
