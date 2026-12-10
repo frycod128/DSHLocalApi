@@ -693,6 +693,47 @@ test('the request log records cache hits while still answering normally', async 
   assert.equal(view.records[0].cache, 'hit')
 })
 
+test('the config page opens sub-option groups when their parent enables them', async (t) => {
+  const relay = await startRelay({
+    apiKeyMode: 'exact',
+    modelMode: 'exact',
+    sandboxMode: 'read-only',
+    logRequests: true,
+    replyCache: true,
+  })
+  t.after(() => relay.dispose())
+
+  const html = await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text()
+  assert.doesNotMatch(html, /id="apiKeyChildren" hidden/)
+  assert.doesNotMatch(html, /id="apiKey"[^>]*disabled/)
+  assert.doesNotMatch(html, /id="agentPresetField" hidden/)
+  assert.doesNotMatch(html, /id="agentPreset"[^>]*disabled/)
+  assert.match(html, /id="approvalChildren" hidden/)
+  assert.match(html, /id="approvalPolicy"[^>]*disabled/)
+  assert.doesNotMatch(html, /id="logChildren" hidden/)
+  assert.doesNotMatch(html, /id="logPath"[^>]*disabled/)
+  assert.doesNotMatch(html, /id="logMaxBytes"[^>]*disabled/)
+  assert.doesNotMatch(html, /id="cacheChildren" hidden/)
+  assert.doesNotMatch(html, /id="cachePath"[^>]*disabled/)
+})
+
+test('the config page keeps sub-option groups closed for any/off parents', async (t) => {
+  const relay = await startRelay()
+  t.after(() => relay.dispose())
+
+  const html = await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text()
+  assert.match(html, /id="apiKeyChildren" hidden/)
+  assert.match(html, /id="apiKey"[^>]*disabled/)
+  assert.match(html, /id="agentPresetField" hidden/)
+  assert.match(html, /id="agentPreset"[^>]*disabled/)
+  assert.doesNotMatch(html, /id="approvalChildren" hidden/)
+  assert.doesNotMatch(html, /id="approvalPolicy"[^>]*disabled/)
+  assert.match(html, /id="logChildren" hidden/)
+  assert.match(html, /id="logPath"[^>]*disabled/)
+  assert.match(html, /id="logMaxBytes"[^>]*disabled/)
+  assert.doesNotMatch(html, /id="cacheChildren" hidden/)
+})
+
 test('the config page leaves unset settings blank and reports their actual value', async (t) => {
   const relay = await startRelay({ workspacePath: undefined })
   t.after(() => relay.dispose())
@@ -780,6 +821,72 @@ test('the config page renders unset fields as gray actual values and defaults re
     cacheRestoreMissingOnHit: false,
     cacheMaxEntries: 7,
   })
+})
+
+test('the config page toggles sub-option groups with the parent select', async (t) => {
+  const relay = await startRelay()
+  t.after(() => relay.dispose())
+  const page = mountConfigPage(await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text())
+  const hidden = (id) => page.nodes.get(id).hidden
+  const disabled = (id) => page.nodes.get(id).disabled
+  const change = (id, value) => {
+    page.nodes.get(id).value = value
+    page.listeners.get(`${id}:change`)()
+  }
+
+  // The key only matters for exact matching.
+  assert.equal(hidden('apiKeyChildren'), true)
+  assert.equal(disabled('apiKey'), true)
+  change('apiKeyMode', 'exact')
+  assert.equal(hidden('apiKeyChildren'), false)
+  assert.equal(disabled('apiKey'), false)
+  change('apiKeyMode', 'any')
+  assert.equal(hidden('apiKeyChildren'), true)
+  assert.equal(disabled('apiKey'), true)
+
+  // The preset follows the model mode; the model echo stays visible.
+  assert.equal(hidden('modelChildren'), false)
+  assert.equal(hidden('agentPresetField'), true)
+  assert.equal(disabled('agentPreset'), true)
+  assert.equal(disabled('modelName'), false)
+  change('modelMode', 'exact')
+  assert.equal(hidden('agentPresetField'), false)
+  assert.equal(disabled('agentPreset'), false)
+  change('modelMode', 'any')
+  assert.equal(hidden('agentPresetField'), true)
+
+  // Approval only appears for the workspace-write sandbox.
+  assert.equal(hidden('approvalChildren'), false)
+  assert.equal(disabled('approvalPolicy'), false)
+  change('sandboxMode', 'read-only')
+  assert.equal(hidden('approvalChildren'), true)
+  assert.equal(disabled('approvalPolicy'), true)
+  change('sandboxMode', 'danger-full-access')
+  assert.equal(hidden('approvalChildren'), true)
+  change('sandboxMode', 'workspace-write')
+  assert.equal(hidden('approvalChildren'), false)
+
+  // Log file settings require the request log to be on.
+  assert.equal(hidden('logChildren'), true)
+  assert.equal(disabled('logPath'), true)
+  assert.equal(disabled('logMaxBytes'), true)
+  change('logRequests', 'true')
+  assert.equal(hidden('logChildren'), false)
+  assert.equal(disabled('logPath'), false)
+  assert.equal(disabled('logMaxBytes'), false)
+
+  // Cache path and limits join the existing two children under replyCache.
+  assert.equal(hidden('cacheChildren'), false)
+  change('replyCache', 'false')
+  assert.equal(hidden('cacheChildren'), true)
+  for (const field of ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit']) {
+    assert.equal(disabled(field), true)
+  }
+  change('replyCache', 'true')
+  assert.equal(hidden('cacheChildren'), false)
+  for (const field of ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit']) {
+    assert.equal(disabled(field), false)
+  }
 })
 
 test('saving keeps only overrides and falls back to the default layer', async (t) => {

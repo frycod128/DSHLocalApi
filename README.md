@@ -34,6 +34,8 @@
 
 `/config` 页面只把与默认值不同的项填进表单：**没有填写的输入框是空白的，灰色占位文字就是实际生效的取值**（`workspacePath`、`agentPreset`、`modelName`、`logPath`、`cachePath` 由 DSH 在运行时解析成实际的路径、预设 id、模型 id 与文件路径）；**没有单独设置过的下拉框显示实际生效的选项**。保存时留空的输入框和保持默认项的下拉框不会写入 `config.json`，因此清空某项、再保存，就会回到 Loader 行或内置默认值。点「恢复默认」会把输入框清空、下拉框选回实际生效的选项，保存后生效。如果只想给一次性初始值，也可以写 Loader 行的 `config`（例如 bundle 的 `cordis.patch.yml`）；它不会被浏览器保存覆盖写回。
 
+相关设置折叠为子选项，仅在父项处于对应状态时显示：`apiKey` 归在 `apiKeyMode` 下（仅 `exact`）；`agentPreset` 与 `modelName` 归在 `modelMode` 下（`agentPreset` 仅 `exact`，`modelName` 始终显示）；`approvalPolicy` 归在 `sandboxMode` 下（仅 `workspace-write`）；`logPath`、`logMaxBytes` 归在 `logRequests` 下（仅开启）；`cachePath`、`cacheMaxEntries`、`cacheUnarchiveOnHit`、`cacheRestoreMissingOnHit` 归在 `replyCache` 下（仅开启）。隐藏时字段保留已保存的值，不会被清空；切换父项与点「恢复默认」都会同步子选项组的显示与可用状态。
+
 | 键 | 默认值 | 说明 |
 |---|---|---|
 | `port` | `8790` | 监听端口，`0` 表示由系统分配；配置页就地重绑时会沿用当前已绑定的端口 |

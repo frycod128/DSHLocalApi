@@ -96,6 +96,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
 .field .hint { grid-column: 2; color: var(--muted); font-size: 12px; margin-top: -2px; }
 .field .hint code { font-size: 11.5px; }
 .field.number input { max-width: 220px; }
+.suboptions { margin: 0 0 4px 4px; padding-left: 14px; border-left: 2px solid var(--line); }
+.suboptions .field { padding: 10px 0; }
+.suboptions .field[hidden] + .field { border-top: none; padding-top: 0; }
+.suboptions .note { margin: 0; padding: 2px 0 8px; }
+.suboptions[hidden], .field[hidden] { display: none; }
 .note { color: var(--muted); font-size: 12.5px; margin: 0 0 14px; }
 pre.out {
   margin: 12px 0 0; padding: 12px; background: var(--soft); border: 1px solid var(--line);

@@ -3,8 +3,11 @@
  *
  * The form only carries the settings stored as overrides; every other field is
  * blank and shows the value actually in force as a gray placeholder, a select
- * instead shows the effective option. The page saves through `POST /_config`.
- * The plugin-owned store is the only file written: the DSH profile's
+ * instead shows the effective option. Settings that only matter for one parent
+ * choice live in sub-option groups: the markup carries placeholder tokens that
+ * `renderConfigPage` replaces with the effective parent state, so the first
+ * paint already matches the inline script. The page saves through `POST
+ * /_config`. The plugin-owned store is the only file written: the DSH profile's
  * `cordis.patch.yml` is never touched.
  */
 
@@ -24,20 +27,28 @@ const CONFIG_BODY = `
     <form id="form" autocomplete="off">
       <div class="field number"><label for="port">端口</label><input id="port" name="port" type="number" min="0" max="65535" step="1"><div class="hint">0–65535，<code>0</code> 表示由系统分配（就地重绑时沿用当前端口）。改动后服务改在新端口监听，页面自动跳转；灰色字是配置里实际生效的取值。</div></div>
       <div class="field"><label for="basePath">路径前缀</label><input id="basePath" name="basePath" type="text" spellcheck="false"><div class="hint">base_url 的路径部分，例如 <code>/deepseekharness</code>；灰色字是当前实际前缀。</div></div>
-      <div class="field"><label for="apiKey">API 密钥</label><input id="apiKey" name="apiKey" type="text" spellcheck="false" class="mono"><div class="hint">精确模式（<code>exact</code>）下必须完全匹配的值；任意模式（默认 <code>any</code>）下只用作文档里的占位示例。留空使用灰色字显示的实际默认值。</div></div>
-      <div class="field"><label for="apiKeyMode">密钥校验</label><select id="apiKeyMode" name="apiKeyMode"><option value="any">any（任意非空字符串均可）</option><option value="exact">exact（必须等于上面的密钥）</option></select><div class="hint">默认 <code>any</code>：任何非空的 <code>Authorization: Bearer …</code> 或 <code>x-api-key</code> 都放行；<code>exact</code> 才是精确匹配（要求密钥非空）。</div></div>
+      <div class="field"><label for="apiKeyMode">密钥校验</label><select id="apiKeyMode" name="apiKeyMode"><option value="any">any（任意非空字符串均可）</option><option value="exact">exact（必须等于下面的密钥）</option></select><div class="hint">默认 <code>any</code>：任何非空的 <code>Authorization: Bearer …</code> 或 <code>x-api-key</code> 都放行；<code>exact</code> 才是精确匹配（要求密钥非空）。</div></div>
+      <div class="suboptions" id="apiKeyChildren"__APIKEY_HIDDEN__>
+        <div class="field"><label for="apiKey">API 密钥</label><input id="apiKey" name="apiKey" type="text" spellcheck="false" class="mono"__APIKEY_DISABLED__><div class="hint">精确模式（<code>exact</code>）下必须完全匹配的值；任意模式（默认 <code>any</code>）下只用作文档里的占位示例。留空使用灰色字显示的实际默认值。</div></div>
+      </div>
       <div class="field"><label for="modelMode">模型名匹配</label><select id="modelMode" name="modelMode"><option value="any">any（任意非空字符串，模型由 DSH 决定）</option><option value="exact">exact（必须在 DSH 的模型目录里）</option></select><div class="hint">默认 <code>any</code>：请求里的 <code>model</code> 只回显；<code>exact</code> 会按 DSH 模型目录校验，目录外的模型名返回 400 并列出可用 id。</div></div>
+      <div class="suboptions" id="modelChildren">
+        <div class="field" id="agentPresetField"__AGENTPRESET_HIDDEN__><label for="agentPreset">Agent 预设</label><input id="agentPreset" name="agentPreset" type="text" spellcheck="false"__AGENTPRESET_DISABLED__><div class="hint">留空使用 DSH 默认预设，灰色字是实际生效的预设 id。</div></div>
+        <div class="field"><label for="modelName">模型名（回显）</label><input id="modelName" name="modelName" type="text" spellcheck="false"><div class="hint">留空回显 DSH 当前默认模型，灰色字即该模型；实际模型始终由 DSH 会话决定。</div></div>
+      </div>
       <div class="field"><label for="workspacePath">工作区目录</label><input id="workspacePath" name="workspacePath" type="text" spellcheck="false" class="mono"><div class="hint">留空使用 DSH 默认工作区，灰色字就是 DSH 解析出的默认目录；填写时必须是已存在的绝对目录。</div></div>
-      <div class="field"><label for="agentPreset">Agent 预设</label><input id="agentPreset" name="agentPreset" type="text" spellcheck="false"><div class="hint">留空使用 DSH 默认预设，灰色字是实际生效的预设 id。</div></div>
-      <div class="field"><label for="modelName">模型名（回显）</label><input id="modelName" name="modelName" type="text" spellcheck="false"><div class="hint">留空回显 DSH 当前默认模型，灰色字即该模型；实际模型始终由 DSH 会话决定。</div></div>
       <div class="field"><label for="sandboxMode">沙箱模式</label><select id="sandboxMode" name="sandboxMode"><option value="workspace-write">workspace-write（工作区内修改）</option><option value="read-only">read-only（只读）</option><option value="danger-full-access">danger-full-access（完全访问）</option></select><div class="hint">会话的沙箱模式；默认「工作区内修改」，没有单独设置时下拉框显示实际生效的选项。</div></div>
-      <div class="field"><label for="approvalPolicy">审批策略</label><select id="approvalPolicy" name="approvalPolicy"><option value="never">never（越权直接拒绝，适合后台）</option><option value="ask">ask（需要有人应答，否则失败关闭）</option></select><div class="hint">默认 <code>never</code>：无人值守时不等待审批。</div></div>
+      <div class="suboptions" id="approvalChildren"__APPROVAL_HIDDEN__>
+        <div class="field"><label for="approvalPolicy">审批策略</label><select id="approvalPolicy" name="approvalPolicy"__APPROVAL_DISABLED__><option value="never">never（越权直接拒绝，适合后台）</option><option value="ask">ask（需要有人应答，否则失败关闭）</option></select><div class="hint">默认 <code>never</code>：无人值守时不等待审批。</div></div>
+      </div>
       <div class="field number"><label for="requestTimeoutMs">单次超时（ms）</label><input id="requestTimeoutMs" name="requestTimeoutMs" type="number" min="1000" step="1000"><div class="hint">超时会取消该回合并返回 504；灰色字是当前实际超时。</div></div>
       <div class="field number"><label for="maxBodyBytes">请求体上限（字节）</label><input id="maxBodyBytes" name="maxBodyBytes" type="number" min="1024" step="1024"><div class="hint">默认 16777216（16 MiB）；图片按 base64 计入，单张上限 10 MiB。</div></div>
       <div class="field number"><label for="maxConcurrentRuns">并发上限</label><input id="maxConcurrentRuns" name="maxConcurrentRuns" type="number" min="0" step="1"><div class="hint">同时运行的对话数，<code>0</code> 表示不限制。</div></div>
       <div class="field"><label for="logRequests">请求日志</label><select id="logRequests" name="logRequests"><option value="true">开启（每个请求一行 JSON）</option><option value="false">关闭</option></select><div class="hint">记录请求体与答复体（每侧最多 32 KiB），成功与失败都写一行；不记录会话中间过程。</div></div>
-      <div class="field"><label for="logPath">日志路径</label><input id="logPath" name="logPath" type="text" spellcheck="false" class="mono"><div class="hint">留空写入灰色字显示的实际日志文件（默认 <code>~/.dsh/localapi/requests.jsonl</code>）；超过大小后轮转为 <code>.1</code>。</div></div>
-      <div class="field number"><label for="logMaxBytes">日志上限（字节）</label><input id="logMaxBytes" name="logMaxBytes" type="number" min="4096" step="4096"><div class="hint">超过后把当前文件改名为 <code>.1</code> 并重新开始，最小 4096，默认 8388608。</div></div>
+      <div class="suboptions" id="logChildren"__LOGCHILDREN_HIDDEN__>
+        <div class="field"><label for="logPath">日志路径</label><input id="logPath" name="logPath" type="text" spellcheck="false" class="mono"__LOGCHILDREN_DISABLED__><div class="hint">留空写入灰色字显示的实际日志文件（默认 <code>~/.dsh/localapi/requests.jsonl</code>）；超过大小后轮转为 <code>.1</code>。</div></div>
+        <div class="field number"><label for="logMaxBytes">日志上限（字节）</label><input id="logMaxBytes" name="logMaxBytes" type="number" min="4096" step="4096"__LOGCHILDREN_DISABLED__><div class="hint">超过后把当前文件改名为 <code>.1</code> 并重新开始，最小 4096，默认 8388608。</div></div>
+      </div>
       <div class="field"><label for="replyCache">回复缓存</label><select id="replyCache" name="replyCache"><option value="true">开启（相同输入直接回放）</option><option value="false">关闭</option></select><div class="hint">输入完全一致时直接返回历史答复，不再请求模型；匹配依据是拼接后的提示词与图片内容（不含 model 等字段）。</div></div>
       <div class="suboptions" id="cacheChildren"__CACHE_HIDDEN__>
         <p class="note">「回复缓存」的子选项：仅在回复缓存开启时可见可选；关闭回复缓存时它们不生效。</p>
@@ -63,7 +74,20 @@ const $ = (id) => document.getElementById(id);
 const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes','replyCache','cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit'];
 const NUMBERS = new Set(['port','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logMaxBytes','cacheMaxEntries']);
 const BOOLEANS = new Set(['logRequests','replyCache','cacheUnarchiveOnHit','cacheRestoreMissingOnHit']);
-const CACHE_CHILDREN = ['cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit'];
+
+// Sub-option groups: the parent select decides whether the group (and the
+// settings inside it) is visible and editable.
+const CONDITIONAL_GROUPS = [
+  { group: 'apiKeyChildren', parent: 'apiKeyMode', show: 'exact', fields: ['apiKey'] },
+  { group: 'approvalChildren', parent: 'sandboxMode', show: 'workspace-write', fields: ['approvalPolicy'] },
+  { group: 'logChildren', parent: 'logRequests', show: 'true', fields: ['logPath', 'logMaxBytes'] },
+  { group: 'cacheChildren', parent: 'replyCache', show: 'true', fields: ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit'] },
+];
+
+// A setting inside an always-visible group can still depend on the parent.
+const CONDITIONAL_FIELDS = [
+  { field: 'agentPreset', container: 'agentPresetField', parent: 'modelMode', show: 'exact' },
+];
 
 // The text shown in gray for a field with no stored value: the value actually in
 // force then, resolved by the relay (paths, default workspace, preset, model).
@@ -96,19 +120,34 @@ for (const field of FIELDS) {
   }
 }
 
-// The cache sub-options are visible and editable only while the reply cache is
-// on. An empty value means "use the actual default", which has the cache on.
-function syncCacheChildren() {
-  const enabled = $('replyCache').value !== 'false';
-  const group = $('cacheChildren');
-  if (group) group.hidden = !enabled;
-  for (const field of CACHE_CHILDREN) {
-    const node = $(field);
-    if (node) node.disabled = !enabled;
+// Show each sub-option group exactly when its parent holds the enabling value.
+// Hidden groups keep the stored values of their fields: only visibility and
+// editability change, so toggling a parent never drops a saved setting.
+function syncConditionals() {
+  for (const rule of CONDITIONAL_GROUPS) {
+    const parent = $(rule.parent);
+    const visible = parent !== null && parent.value === rule.show;
+    const group = $(rule.group);
+    if (group) group.hidden = !visible;
+    for (const field of rule.fields) {
+      const node = $(field);
+      if (node) node.disabled = !visible;
+    }
+  }
+  for (const rule of CONDITIONAL_FIELDS) {
+    const parent = $(rule.parent);
+    const visible = parent !== null && parent.value === rule.show;
+    const container = $(rule.container);
+    if (container) container.hidden = !visible;
+    const node = $(rule.field);
+    if (node) node.disabled = !visible;
   }
 }
-syncCacheChildren();
-$('replyCache').addEventListener('change', syncCacheChildren);
+
+syncConditionals();
+for (const parent of ['apiKeyMode', 'modelMode', 'sandboxMode', 'logRequests', 'replyCache']) {
+  $(parent).addEventListener('change', syncConditionals);
+}
 
 function showMsg(text, kind) {
   const node = $('msg');
@@ -150,7 +189,7 @@ $('defaults').addEventListener('click', () => {
     if (node.tagName === 'SELECT') selectActual(field);
     else node.value = '';
   }
-  syncCacheChildren();
+  syncConditionals();
   showMsg('已恢复为实际默认值，保存后生效', 'busy');
 });
 
@@ -199,9 +238,9 @@ $('form').addEventListener('submit', async (event) => {
  * placeholder (a select instead shows the effective option). `actual` therefore
  * carries the value used when a field is left unset, resolved through DSH where
  * the default is dynamic: the default workspace, preset, model, and the two
- * default file paths. The cache sub-options start hidden and disabled according
- * to the effective parent value, so the initial markup already matches the
- * browser script.
+ * default file paths. Sub-option groups start hidden and disabled according to
+ * the effective parent value, so the initial markup already matches the browser
+ * script; a hidden field keeps its stored value.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
  * @param {{baseOptions: typeof DEFAULTS, workspaceId?: string}} state Per-server state.
@@ -288,14 +327,33 @@ export function defaultAgentPreset(ctx) {
  *
  * `config` holds only the settings stored as overrides; `actual` holds the
  * value each unset field shows in gray (and each unset select shows selected).
+ * The effective value therefore decides the initial visibility of a sub-option
+ * group: an override wins over the actual default for its parent setting.
  * @param {object} data Page data (`config`, `actual`).
  * @returns {string} HTML document.
  */
 export function renderConfigPage(data) {
   const overrides = data?.config ?? {}
-  const cacheOn = (Object.hasOwn(overrides, 'replyCache') ? overrides.replyCache : data?.actual?.replyCache) !== false
+  const actual = data?.actual ?? {}
+  const valueOf = (key) => (Object.hasOwn(overrides, key) ? overrides[key] : actual[key])
+  const visibility = (parent, show) => (String(valueOf(parent)) === show
+    ? { hidden: '', disabled: '' }
+    : { hidden: ' hidden', disabled: ' disabled' })
+  const apiKey = visibility('apiKeyMode', 'exact')
+  const agentPreset = visibility('modelMode', 'exact')
+  const approval = visibility('sandboxMode', 'workspace-write')
+  const logs = visibility('logRequests', 'true')
+  const cache = visibility('replyCache', 'true')
   const body = CONFIG_BODY
-    .replaceAll('__CACHE_HIDDEN__', cacheOn ? '' : ' hidden')
-    .replaceAll('__CACHE_DISABLED__', cacheOn ? '' : ' disabled')
+    .replaceAll('__APIKEY_HIDDEN__', apiKey.hidden)
+    .replaceAll('__APIKEY_DISABLED__', apiKey.disabled)
+    .replaceAll('__AGENTPRESET_HIDDEN__', agentPreset.hidden)
+    .replaceAll('__AGENTPRESET_DISABLED__', agentPreset.disabled)
+    .replaceAll('__APPROVAL_HIDDEN__', approval.hidden)
+    .replaceAll('__APPROVAL_DISABLED__', approval.disabled)
+    .replaceAll('__LOGCHILDREN_HIDDEN__', logs.hidden)
+    .replaceAll('__LOGCHILDREN_DISABLED__', logs.disabled)
+    .replaceAll('__CACHE_HIDDEN__', cache.hidden)
+    .replaceAll('__CACHE_DISABLED__', cache.disabled)
   return shell('本地 API 中转 · 配置', 'config', body, data, CONFIG_SCRIPT)
 }
