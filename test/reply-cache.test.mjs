@@ -692,3 +692,136 @@ test('the request log records cache hits while still answering normally', async 
   const view = await (await fetch(`http://127.0.0.1:${relay.port}/log?format=json&scope=api&limit=5`)).json()
   assert.equal(view.records[0].cache, 'hit')
 })
+
+test('the config page leaves unset settings blank and reports their actual value', async (t) => {
+  const relay = await startRelay({ workspacePath: undefined })
+  t.after(() => relay.dispose())
+
+  const data = pageData(await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text())
+  assert.deepEqual(data.config, {}, 'nothing is stored, so no field carries a value')
+  assert.equal(data.actual.workspacePath, defaultWorkspacePath, 'the default workspace is resolved through DSH')
+  assert.equal(data.actual.agentPreset, 'standard', 'the default preset is resolved through DSH')
+  assert.equal(data.actual.modelName, 'deepseek-flash', 'the current model is resolved through DSH')
+  assert.equal(data.actual.apiKey, 'sk-localapikey')
+  assert.equal(data.actual.basePath, '/deepseekharness')
+  assert.equal(data.actual.port, 0)
+  assert.equal(data.actual.logRequests, false)
+  assert.equal(data.actual.logPath, join(home, '.dsh', 'localapi', 'requests.jsonl'))
+  assert.equal(data.actual.cachePath, join(home, 'cache.jsonl'))
+})
+
+test('the config page sends stored overrides and hides values equal to the defaults', async (t) => {
+  await seedStore({
+    port: 0,
+    apiKey: 'sk-localapikey',
+    sandboxMode: 'workspace-write',
+    workspacePath: join(home, 'picked'),
+    cacheRestoreMissingOnHit: true,
+  })
+  t.after(() => rm(storeFile, { force: true }))
+  const relay = await startRelay()
+  t.after(() => relay.dispose())
+
+  const data = pageData(await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text())
+  assert.deepEqual(data.config, {
+    workspacePath: join(home, 'picked'),
+    cacheRestoreMissingOnHit: true,
+  })
+  // Values equal to the effective default stay unset and are shown in gray.
+  assert.equal(data.actual.port, 0)
+  assert.equal(data.actual.workspacePath, join(home, 'workspace'))
+  assert.equal(data.actual.cacheRestoreMissingOnHit, false)
+  assert.equal(data.actual.sandboxMode, 'workspace-write')
+})
+
+test('the config page renders unset fields as gray actual values and defaults restored', async (t) => {
+  await seedStore({ workspacePath: join(home, 'picked') })
+  t.after(() => rm(storeFile, { force: true }))
+  const relay = await startRelay()
+  t.after(() => relay.dispose())
+
+  const page = mountConfigPage(await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text())
+
+  // An unset text field is empty and shows the actual value in gray.
+  assert.equal(page.nodes.get('port').value, '')
+  assert.equal(page.nodes.get('port').placeholder, '0')
+  assert.equal(page.nodes.get('basePath').value, '')
+  assert.equal(page.nodes.get('basePath').placeholder, '/deepseekharness')
+  assert.equal(page.nodes.get('apiKey').value, '')
+  assert.equal(page.nodes.get('apiKey').placeholder, 'sk-localapikey')
+  assert.equal(page.nodes.get('logPath').value, '')
+  assert.equal(page.nodes.get('logPath').placeholder, join(home, '.dsh', 'localapi', 'requests.jsonl'))
+  // A stored value is filled in; its placeholder still shows the actual default.
+  assert.equal(page.nodes.get('workspacePath').value, join(home, 'picked'))
+  assert.equal(page.nodes.get('workspacePath').placeholder, join(home, 'workspace'))
+  // An unset select shows the actual option as selected.
+  assert.equal(page.nodes.get('sandboxMode').value, 'workspace-write')
+  assert.equal(page.nodes.get('replyCache').value, 'true')
+  assert.equal(page.nodes.get('cacheRestoreMissingOnHit').value, 'false')
+
+  // "恢复默认" clears the text fields and selects the actual options.
+  page.listeners.get('defaults:click')()
+  assert.equal(page.nodes.get('workspacePath').value, '')
+  assert.equal(page.nodes.get('replyCache').value, 'true')
+  assert.equal(page.nodes.get('cacheRestoreMissingOnHit').value, 'false')
+
+  // Submitting sends typed values and select values; the server drops those
+  // equal to the defaults, and clears the override the form no longer carries.
+  page.nodes.get('cacheMaxEntries').value = '7'
+  await page.listeners.get('form:submit')({ preventDefault() {} })
+  assert.deepEqual(JSON.parse(page.requests[0].init.body), {
+    apiKeyMode: 'any',
+    modelMode: 'any',
+    sandboxMode: 'workspace-write',
+    approvalPolicy: 'never',
+    logRequests: false,
+    replyCache: true,
+    cacheUnarchiveOnHit: true,
+    cacheRestoreMissingOnHit: false,
+    cacheMaxEntries: 7,
+  })
+})
+
+test('saving keeps only overrides and falls back to the default layer', async (t) => {
+  await seedStore({ workspacePath: join(home, 'picked'), cacheMaxEntries: 9 })
+  t.after(() => rm(storeFile, { force: true }))
+  const relay = await startRelay({ port: await freePort() })
+  t.after(() => relay.dispose())
+
+  const listening = () => relay.logs.filter((line) => line.includes('listening on http://127.0.0.1:')).length
+  const before = listening()
+
+  const response = await fetch(`http://127.0.0.1:${relay.port}/_config`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKeyMode: 'any',
+      modelMode: 'any',
+      sandboxMode: 'workspace-write',
+      approvalPolicy: 'never',
+      logRequests: false,
+      replyCache: true,
+      cacheUnarchiveOnHit: true,
+      cacheRestoreMissingOnHit: false,
+      cacheMaxEntries: 7,
+    }),
+  })
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).redirect, null)
+
+  await waitForCondition(() => listening() > before)
+  assert.deepEqual(await readStoreFile(), { cacheMaxEntries: 7 }, 'defaults and cleared fields are not persisted')
+
+  const page = pageData(await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text())
+  assert.deepEqual(page.config, { cacheMaxEntries: 7 })
+  assert.equal(page.actual.workspacePath, join(home, 'workspace'), 'the cleared field falls back to the Loader row')
+
+  // The reload resolved against the Loader row: its log/cache behaviour survives.
+  const info = await (await fetch(`http://127.0.0.1:${relay.port}/info`)).json()
+  assert.equal(info.behavior.requestLog, 'disabled')
+  assert.equal(info.behavior.replyCache, join(home, 'cache.jsonl'))
+})
+
+after(async () => {
+  await rm(home, { recursive: true, force: true })
+})

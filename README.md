@@ -29,10 +29,10 @@
 
 两种改法：
 
-1. **浏览器（推荐）**：打开 `http://127.0.0.1:<port>/config` 修改并保存。保存只写插件自己的 `~/.dsh/localapi/config.json`，然后在进程内关闭并重新绑定监听器；改端口或路径前缀时页面会拿着返回的 `redirect` 自动跳转到新地址，无需重载 DSH 插件、也不改动 `cordis.patch.yml`。
+1. **浏览器（推荐）**：打开 `http://127.0.0.1:<port>/config` 修改并保存。保存只把与默认值不同的项写进插件自己的 `~/.dsh/localapi/config.json`，然后在进程内关闭并重新绑定监听器；改端口或路径前缀时页面会拿着返回的 `redirect` 自动跳转到新地址，无需重载 DSH 插件、也不改动 `cordis.patch.yml`。
 2. **手改 JSON**：直接编辑 `~/.dsh/localapi/config.json`（完整或只写要改的键）。手改后需要让插件重新读一次文件：停用/启用插件，或再保存一次配置页。
 
-配置页里清空某项再保存，会删除该覆盖项，回落到 Loader 行或内置默认值。如果只想给一次性初始值，也可以写 Loader 行的 `config`（例如 bundle 的 `cordis.patch.yml`）；它不会被浏览器保存覆盖写回。
+`/config` 页面只把与默认值不同的项填进表单：**没有填写的输入框是空白的，灰色占位文字就是实际生效的取值**（`workspacePath`、`agentPreset`、`modelName`、`logPath`、`cachePath` 由 DSH 在运行时解析成实际的路径、预设 id、模型 id 与文件路径）；**没有单独设置过的下拉框显示实际生效的选项**。保存时留空的输入框和保持默认项的下拉框不会写入 `config.json`，因此清空某项、再保存，就会回到 Loader 行或内置默认值。点「恢复默认」会把输入框清空、下拉框选回实际生效的选项，保存后生效。如果只想给一次性初始值，也可以写 Loader 行的 `config`（例如 bundle 的 `cordis.patch.yml`）；它不会被浏览器保存覆盖写回。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
@@ -69,7 +69,7 @@
 | `GET {basePath}/health`（或 `/health`） | 就绪检查 |
 | `GET /`（或 `{basePath}`） | 浏览器控制台：连接测试页 |
 | `GET /log`（或 `/logs`） | 浏览器控制台：请求日志查询；`?format=json` 返回视图模型 |
-| `GET /config` | 浏览器控制台：配置页 |
+| `GET /config` | 浏览器控制台：配置页（只回填覆盖项，留空显示实际生效值） |
 | `POST /_config` | 保存配置：写插件自有存储并就地重绑监听（要求同源请求） |
 | `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode` / 回复缓存）与配置存储 |
 
@@ -231,7 +231,7 @@ Anthropic 形状：
 - **流式**：`stream: true` 时按 SSE 返回，`stream_options.include_usage` 支持用量块；文本是在运行结束后按块下发的（不是逐 token 实时转发）。
 - **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 OpenAI `finish_reason` 为 `length`、Anthropic `stop_reason` 为 `max_tokens`，否则为 `stop` / `end_turn`。响应头 `X-DSH-Session-Id` 给出对应会话 id（`ping` 快速应答没有该头）。
 - **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含模型侧前缀缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，模型侧缓存命中另列 `cache_read_input_tokens`。
-- **配置**：配置页保存后只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
+- **配置**：配置页只回填覆盖项，留空的输入框与保持默认项的下拉框不写入存储，保存后回落到 Loader 行或内置默认值；保存只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
 - **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示。
 - **回复缓存**：默认开启，相同模型输入直接回放历史答复，不新建对话、不占用并发数；命中时响应带 `x-dsh-cache: hit`，与正在运行的相同请求合并时带 `shared`。缓存只记录正常结束（`finish_reason: stop`）的答复；截断、超时、错误与需要人工输入的回合不缓存。请求日志记录 `cache` / `cacheKey` / `cacheRepair`。
 - **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。

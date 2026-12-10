@@ -89,6 +89,7 @@ textarea, input, select {
 }
 textarea { min-height: 76px; resize: vertical; font-family: var(--mono); font-size: 12.5px; }
 input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; border-color: var(--accent); }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
 .field { display: grid; grid-template-columns: 168px 1fr; gap: 6px 16px; align-items: start; padding: 11px 0; border-top: 1px solid var(--line); }
 .field:first-of-type { border-top: none; padding-top: 0; }
 .field > label { font-weight: 500; padding-top: 6px; }

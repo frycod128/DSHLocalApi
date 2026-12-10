@@ -71,7 +71,7 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
       return
     }
     if (req.method === 'GET' && target.page === '/config') {
-      sendHtml(res, configPage(options))
+      sendHtml(res, await configPage(ctx, options, state))
       return
     }
     if (req.method === 'GET' && target.page === '/log') {

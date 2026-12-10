@@ -19,6 +19,7 @@ export const EDITABLE_KEYS = [
   'port', 'basePath', 'apiKey', 'apiKeyMode', 'modelMode', 'workspacePath', 'agentPreset', 'modelName',
   'sandboxMode', 'approvalPolicy', 'requestTimeoutMs', 'maxBodyBytes', 'maxConcurrentRuns',
   'logRequests', 'logPath', 'logMaxBytes',
+  'replyCache', 'cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit',
 ]
 
 /**
