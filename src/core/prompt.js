@@ -5,6 +5,9 @@
 
 import { RelayError } from './errors.js'
 
+/** Placeholder text for an image-only prompt. */
+export const IMAGE_ONLY_PROMPT = '请查看这张图片并回答。'
+
 /**
  * Shorten one string for the request log.
  * @param {string} value Text to clip.
@@ -57,9 +60,11 @@ export function contentText(content) {
  * The relay keeps no conversation state, so only the last user message is
  * forwarded; client system/developer instructions lead it verbatim.
  * @param {Record<string, unknown>} body Parsed request body.
+ * @param {boolean} [hasImages] Whether the same message carries images, which
+ * makes an otherwise empty text prompt valid.
  * @returns {string} prompt text.
  */
-export function buildPrompt(body) {
+export function buildPrompt(body, hasImages = false) {
   const messages = body.messages
   if (!Array.isArray(messages) || messages.length === 0) {
     throw new RelayError(400, '"messages" must be a non-empty array', 'invalid_request')
@@ -74,7 +79,10 @@ export function buildPrompt(body) {
     else if (message.role === 'user') user = text
   }
   if (user === '') {
-    throw new RelayError(400, 'the request carries no non-empty user message', 'invalid_request')
+    if (!hasImages) {
+      throw new RelayError(400, 'the request carries no non-empty user message', 'invalid_request')
+    }
+    user = IMAGE_ONLY_PROMPT
   }
   return system.length === 0 ? user : `${system.join('\n\n')}\n\n${user}`
 }
@@ -173,9 +181,10 @@ export function lastAnthropicUser(body) {
  * The relay keeps no conversation state, so only the last user message is
  * forwarded; the top-level `system` instruction leads it verbatim.
  * @param {unknown} body Parsed request body.
+ * @param {boolean} [hasImages] Whether the same message carries images.
  * @returns {string} prompt.
  */
-export function anthropicPrompt(body) {
+export function anthropicPrompt(body, hasImages = false) {
   const system = body?.system === undefined ? '' : anthropicText(body.system).trim()
   let user = ''
   const messages = Array.isArray(body?.messages) ? body.messages : []
@@ -185,7 +194,10 @@ export function anthropicPrompt(body) {
     if (text !== '') user = text
   }
   if (user === '') {
-    throw new RelayError(400, 'the request carries no non-empty user message', 'invalid_request')
+    if (!hasImages) {
+      throw new RelayError(400, 'the request carries no non-empty user message', 'invalid_request')
+    }
+    user = IMAGE_ONLY_PROMPT
   }
   return system === '' ? user : `${system}\n\n${user}`
 }
