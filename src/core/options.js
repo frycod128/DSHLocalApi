@@ -20,7 +20,7 @@ export const DEFAULTS = {
   sandboxMode: 'workspace-write',
   approvalPolicy: 'never',
   requestTimeoutMs: 600_000,
-  maxBodyBytes: 2 * 1024 * 1024,
+  maxBodyBytes: 16 * 1024 * 1024,
   maxConcurrentRuns: 4,
   logRequests: true,
   logPath: '',

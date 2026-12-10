@@ -1,18 +1,20 @@
 /**
  * Anthropic Messages route, the Claude-compatible dialect: prompt reduction,
- * token estimation, and the non-streaming/streaming answers.
+ * image admission, the ping fast path, token estimation, and the
+ * non-streaming/streaming answers.
  *
- * Only text input exists in this version: image blocks are ignored and the
- * relay keeps no conversation state, so only the last user message (led by the
- * top-level `system` instruction) reaches the Harness.
+ * The relay keeps no conversation state, so only the last user message (led by
+ * the top-level `system` instruction) reaches the Harness.
  */
 
 import { randomUUID } from 'node:crypto'
 import { RelayError } from '../core/errors.js'
 import { readJsonObject, sendJson } from '../core/http.js'
-import { selectModel } from '../core/models.js'
-import { anthropicPrompt, anthropicUsage } from '../core/prompt.js'
+import { deploymentModel, selectModel } from '../core/models.js'
+import { anthropicPrompt, anthropicUsage, lastAnthropicUser } from '../core/prompt.js'
 import { runConversation } from '../core/session.js'
+import { anthropicImages, imagePromptParts } from './images.js'
+import { isPing } from './ping.js'
 
 /**
  * Build one Anthropic Messages response body.
@@ -37,7 +39,7 @@ export function anthropicMessage(payload) {
  * Write one Anthropic Messages stream. The answer exists before the first byte,
  * so the events carry real usage from the start.
  * @param {http.ServerResponse} res Response to write.
- * @param {{id: string, model: string, text: string, finishReason: string, usage?: unknown, sessionId?: string}} payload Answer.
+ * @param {{id: string, model: string, text: string, finishReason: string, usage?: unknown, sessionId?: string, latencyMs?: number, ping?: boolean}} payload Answer.
  */
 export function writeAnthropicStream(res, payload) {
   if (res.destroyed) return
@@ -48,6 +50,8 @@ export function writeAnthropicStream(res, payload) {
     'x-accel-buffering': 'no',
   }
   if (typeof payload.sessionId === 'string' && payload.sessionId !== '') headers['x-dsh-session-id'] = payload.sessionId
+  if (typeof payload.latencyMs === 'number') headers['x-dsh-latency-ms'] = String(payload.latencyMs)
+  if (payload.ping === true) headers['x-dsh-ping'] = 'true'
   res.writeHead(200, headers)
   res.flushHeaders?.()
 
@@ -130,8 +134,11 @@ export function estimateTokens(text) {
  */
 export async function countTokens(ctx, options, req, res) {
   const body = await readJsonObject(req, options.maxBodyBytes)
-  const prompt = anthropicPrompt(body)
-  sendJson(res, 200, { input_tokens: estimateTokens(prompt) })
+  const images = await anthropicImages(lastAnthropicUser(body)?.content)
+  const prompt = anthropicPrompt(body, images.length > 0)
+  // Images are billed by area; without decoding them here, reserve a flat
+  // allowance per image so the estimate stays conservative.
+  sendJson(res, 200, { input_tokens: estimateTokens(prompt) + images.length * 800 })
 }
 
 /**
@@ -143,10 +150,37 @@ export async function countTokens(ctx, options, req, res) {
  * @param {http.ServerResponse} res Response to write.
  */
 export async function anthropicMessages(ctx, options, state, req, res) {
+  const startedAt = Date.now()
   const body = await readJsonObject(req, options.maxBodyBytes)
-  const prompt = anthropicPrompt(body)
+  const images = imagePromptParts(await anthropicImages(lastAnthropicUser(body)?.content))
+  const prompt = anthropicPrompt(body, images.length > 0)
+  const content = [{ type: 'text', text: prompt }, ...images]
   const streaming = body.stream === true
   const requestedModel = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
+  if (isPing(prompt, images.length)) {
+    // A bare `ping` measures this relay, not a model: answer here so the probe
+    // costs no conversation and stays fast.
+    const latency = Date.now() - startedAt
+    const model = requestedModel ?? deploymentModel(ctx, options)
+    const payload = {
+      id: `msg_${randomUUID().replaceAll('-', '')}`,
+      model,
+      text: 'pong',
+      finishReason: 'stop',
+      usage: { prompt_tokens: 0, completion_tokens: 1, total_tokens: 1 },
+      latencyMs: latency,
+      ping: true,
+    }
+    if (streaming) {
+      writeAnthropicStream(res, payload)
+      return
+    }
+    sendJson(res, 200, anthropicMessage(payload), {
+      'x-dsh-latency-ms': String(latency),
+      'x-dsh-ping': 'true',
+    })
+    return
+  }
   const selection = await selectModel(ctx, options, state, requestedModel)
   const model = selection.model
 
@@ -169,7 +203,7 @@ export async function anthropicMessages(ctx, options, state, req, res) {
       ctx,
       options,
       state,
-      [{ type: 'text', text: prompt }],
+      content,
       controller.signal,
     )
     const payload = {

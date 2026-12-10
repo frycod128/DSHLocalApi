@@ -120,13 +120,10 @@ export async function resolveWorkspace(ctx, options, state) {
 /**
  * Create one Session in the workspace, pin the requested permission knobs on
  * it, run the prompt, and wait for the turn to settle.
- *
- * Only one text part is passed in this version; the content array is kept so a
- * later attachment feature can carry more parts without changing this bridge.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
  * @param {{workspaceId?: string}} state Per-server cache.
- * @param {Record<string, unknown>[]} content Prompt content parts.
+ * @param {Record<string, unknown>[]} content Prompt content parts (text plus images).
  * @param {AbortSignal} signal Cancellation for a disconnected client.
  * @returns {Promise<{sessionId: string, text: string, finishReason: string, usage: unknown}>} run result.
  */
@@ -148,12 +145,23 @@ export async function runConversation(ctx, options, state, content, signal) {
   session.append('approval/policy', { policy: options.approvalPolicy })
 
   signal.throwIfAborted()
-  await ctx.sessionController.prompt({
-    requestId: `localapi-${randomUUID()}`,
-    sessionId,
-    mode: 'queue',
-    content,
-  }, signal)
+  try {
+    await ctx.sessionController.prompt({
+      requestId: `localapi-${randomUUID()}`,
+      sessionId,
+      mode: 'queue',
+      content,
+    }, signal)
+  } catch (error) {
+    if (signal.aborted) throw signal.reason
+    const message = error instanceof Error ? error.message : String(error)
+    // The Host rejects images it cannot admit (media type, size, or a model
+    // without image input); report that as a client error instead of a 500.
+    if (/image|attachment|modalit/i.test(message)) {
+      throw new RelayError(400, message, 'image_rejected')
+    }
+    throw error
+  }
 
   let waited
   try {

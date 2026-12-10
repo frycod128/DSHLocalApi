@@ -1,13 +1,15 @@
 # 本地 API 中转（@local/localapi）
 
-启用后在本机回环地址上启动一个 **OpenAI 兼容**的 HTTP 接口，把每个请求转成 DSH「默认工作区」里的一个**新对话**：后台运行、无人值守、使用「工作区内修改」权限。对话结束后把助手的最终文本按 OpenAI Chat Completions 格式返回。
+启用后在本机回环地址上启动一个 **OpenAI 兼容**的 HTTP 接口，把每个模型请求转成 DSH「默认工作区」里的一个**新对话**：后台运行、无人值守、使用「工作区内修改」权限。对话结束后把助手的最终文本按 OpenAI Chat Completions 格式返回（`ping` 探测在本地直接应答，不创建对话）。
 
 - 默认地址：`http://127.0.0.1:8790/deepseekharness`
 - Claude 兼容地址：`http://127.0.0.1:8790/deepseekharness/anthropic`（`POST /v1/messages`）
 - 密钥：默认 **任意非空字符串** 即可（`apiKeyMode: exact` 时才精确比对 `sk-localapikey`）
 - 模型名：默认 **任意非空字符串**，实际模型由 DSH 决定（`modelMode: exact` 时才校验 DSH 模型目录）
+- 图片：OpenAI `image_url` / Anthropic `image` 会转成 Harness 附件随提示词下发（png/jpeg/webp/gif，单张 ≤10 MiB、每次 ≤8 张、合计 ≤24 MiB）
+- ping：最后一条 user 文本恰好是 `ping` 时本地回 `pong`，不创建对话、不请求模型
 - 只监听 `127.0.0.1`，只接受本机回环请求
-- 每个请求 = 一个新对话；服务本身不保存多轮状态
+- 每个模型请求 = 一个新对话（`ping` 探测除外）；服务本身不保存多轮状态
 - 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/log` 是请求日志页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
 - 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转，可用 `/log` 在线查询
 
@@ -44,7 +46,7 @@
 | `sandboxMode` | `workspace-write` | 沙箱模式：`read-only` / `workspace-write` / `danger-full-access` |
 | `approvalPolicy` | `never` | 审批策略：`never` 表示越权操作直接拒绝、不弹窗；`ask` 需要有人应答，否则会以“需要输入”结束 |
 | `requestTimeoutMs` | `600000` | 单次运行的等待上限，超时会取消该回合并返回 504 |
-| `maxBodyBytes` | `2097152` | 请求体上限 |
+| `maxBodyBytes` | `16777216` | 请求体上限；图片按 base64 计入，默认 16 MiB |
 | `maxConcurrentRuns` | `4` | 同时运行数上限，超出返回 429；`0` 表示不限制 |
 | `logRequests` | `true` | 是否记录请求日志 |
 | `logPath` | `""` | 日志文件路径；空字符串表示 `~/.dsh/localapi/requests.jsonl` |
@@ -127,8 +129,44 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 - 请求：`system`（字符串或 text 块数组）+ 最后一条 `user` 消息（字符串或 text 块）拼成一个提示词；`max_tokens`、`temperature` 等采样参数不转发（模型与采样由 DSH 决定）。
 - 响应：`{"type":"message","role":"assistant","content":[{"type":"text","text":"…"}],"stop_reason":"end_turn","usage":{"input_tokens":…,"output_tokens":…}}`；命中上下文上限时 `stop_reason` 为 `max_tokens`。
 - 流式：`stream: true` 时按 Anthropic 事件序列返回 `message_start` → `content_block_start` → `content_block_delta` → `content_block_stop` → `message_delta` → `message_stop`。文本在运行结束后整段下发，不是逐 token 实时转发。
-- `count_tokens`：按字符数估算（约 3.5 字符/token），只用于客户端判断上下文占用，不是精确分词结果。
+- `count_tokens`：按字符数估算（约 3.5 字符/token），另为每张图片预留 800 token；只用于客户端判断上下文占用，不是精确分词结果。
 - 错误：Anthropic 形状 `{"type":"error","error":{"type":"…","message":"…"}}`。
+
+### 图片输入
+
+OpenAI 的 `image_url` / `input_image` 分片与 Anthropic 的 `image` 块都会从最后一条 user 消息里提取（与文本来自同一条消息），并作为 Harness 图片附件随提示词一起下发：
+
+- 支持 `image/png` / `image/jpeg` / `image/webp` / `image/gif`；单张 ≤ 10 MiB、每次最多 8 张、合计 ≤ 24 MiB。
+- `data:` URL 必须是 base64；http(s) URL 由中转在本机下载（20 秒超时），媒体类型按响应头 `content-type` 校验。
+- 只有图片、没有文字时，提示词使用占位文本「请查看这张图片并回答。」。
+- 模型必须支持图片输入。Host 拒绝图片（格式、大小、纯文本模型）时返回 400 `image_rejected`；单张超过 10 MiB 或合计超过 24 MiB 返回 413 `image_too_large`；超过 8 张返回 400 `too_many_images`。
+- 请求体上限默认 16 MiB，图片按 base64 计入，可用 `maxBodyBytes` 调整。
+
+OpenAI 形状：
+
+```json
+{"model":"deepseek-harness","messages":[{"role":"user","content":[
+  {"type":"text","text":"这张图里是什么？"},
+  {"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}
+]}]}
+```
+
+Anthropic 形状：
+
+```json
+{"model":"claude-3-5-sonnet","max_tokens":256,"messages":[{"role":"user","content":[
+  {"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."}},
+  {"type":"text","text":"这张图里是什么？"}
+]}]}
+```
+
+### ping 快速应答
+
+最后一条 user 文本恰好是 `ping`（不区分大小写，且不带图片）时，中转不创建对话、不请求模型，直接返回 `pong`：
+
+- OpenAI：非流式返回 `chat.completion`，流式返回正常的 SSE chunk；响应头带 `x-dsh-ping: true` 与 `x-dsh-latency-ms`，没有 `x-dsh-session-id`。
+- Anthropic：非流式返回 `message`，流式返回正常的 Anthropic 事件序列；同样带上述响应头，没有会话头。
+- 文本里多出任何内容或带图片时都不算 ping，按普通请求新建对话。
 
 ## 请求日志
 
@@ -168,11 +206,13 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 - **位置**：默认工作区（与 GUI 首次启动创建的默认工作区一致）；可用 `workspacePath` 覆盖。会话会正常出现在该工作区的对话列表里。
 - **权限**：创建会话后立即写入两条日志记录——沙箱模式 `sandboxMode`、审批策略 `approvalPolicy`。默认是「工作区内修改 + 从不询问」，即可以改工作区里的文件，工作区外的越权请求会被直接拒绝而不是挂起等待。
 - **后台运行**：不需要打开该对话，也不依赖浏览器；运行结束后对话保留在列表中，可随时打开继续追问（GUI 里的追问不影响中转接口）。
-- **单轮**：只取最后一条 `user` 消息作为提示词，`system` / `developer` 消息按原文拼在它前面；更早的历史不会转发，服务不维护会话状态。Anthropic 方言取顶层 `system` 与最后一条 `user` 消息。
+- **单轮**：只取最后一条 `user` 消息作为提示词，`system` / `developer` 消息按原文拼在它前面；更早的历史不会转发，服务不维护会话状态。Anthropic 方言取顶层 `system` 与最后一条 `user` 消息。图片从最后一条 user 消息提取，见“图片输入”。
+- **图片**：OpenAI `image_url` / `input_image` 与 Anthropic `image` 会转成 Harness 附件，与同一条提示词一起下发；只有图片时用占位文本，Host 拒绝图片时返回 400 `image_rejected`。
+- **ping**：最后一条 user 文本恰好是 `ping`（不区分大小写、不带图片）时本地返回 `pong`，不创建对话、不请求模型，响应头有 `x-dsh-latency-ms` 与 `x-dsh-ping`。
 - **方言**：路径末尾命中 `chat/completions` 走 OpenAI 形状；`messages`、`messages/count_tokens` 走 Anthropic 形状；路径中出现 `anthropic` 段时 `models` 也返回 Anthropic 形状，错误体同样按方言输出。
 - **流式**：`stream: true` 时按 SSE 返回，`stream_options.include_usage` 支持用量块；文本是在运行结束后按块下发的（不是逐 token 实时转发）。
-- **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 OpenAI `finish_reason` 为 `length`、Anthropic `stop_reason` 为 `max_tokens`，否则为 `stop` / `end_turn`。响应头 `X-DSH-Session-Id` 给出对应会话 id。
-- **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，缓存命中另列 `cache_read_input_tokens`。
+- **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 OpenAI `finish_reason` 为 `length`、Anthropic `stop_reason` 为 `max_tokens`，否则为 `stop` / `end_turn`。响应头 `X-DSH-Session-Id` 给出对应会话 id（`ping` 快速应答没有该头）。
+- **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含模型侧前缀缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，模型侧缓存命中另列 `cache_read_input_tokens`。
 - **配置**：配置页保存后只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
 - **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示。
 - **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
@@ -180,8 +220,9 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 ## 限制
 
 - 只接受回环请求，且刻意不返回 CORS 头：浏览器页面无法直接调用。
-- 不支持图片/文件输入、多轮上下文、Anthropic 的 tool_use / tool_result 回放（`tool_result` 里的文本会被拼进提示词，工具调用本身不返回给客户端）。
-- 每次请求都会新建一个对话；频繁调用会在默认工作区留下较多会话，可自行归档。
+- 不支持文件输入、多轮上下文、Anthropic 的 tool_use / tool_result 回放（`tool_result` 里的文本会被拼进提示词，工具调用本身不返回给客户端）；图片输入支持 png/jpeg/webp/gif，见“图片输入”。
+- 本版本仍没有回复缓存：相同提示词 + 图片的请求每次都会新建对话并请求模型，不会回放历史答复，也没有 `replyCache` / `cachePath` 配置项或 `x-dsh-cache` 响应头。
+- 每个模型请求都会新建一个对话（`ping` 探测除外）；频繁调用会在默认工作区留下较多会话，可自行归档。
 - 新建的对话在运行结束后仍保持为活动会话（和你在 GUI 里打开过的对话一样），因此高频长期调用会累积会话对象与内存；DSH 不会自动删除会话。
 - 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由（除非开了 `modelMode: exact`，那时只做目录校验）。
 
@@ -195,6 +236,9 @@ curl http://127.0.0.1:8790/deepseekharness/anthropic/v1/messages \
 | `401 invalid API key` / `missing API key` | `apiKeyMode: exact` 时需 `Authorization: Bearer <apiKey>` 或 `x-api-key: <apiKey>`；`any` 时只需任意非空值 |
 | `400 model "…" is not offered` | `modelMode: exact` 下只接受 DSH 模型目录里的 id，错误信息会列出可用值 |
 | `400 "model" is required in exact model mode` | `exact` 模式下必须显式给 `model` |
+| `400 image_rejected` | 图片格式不受支持，或 Host 拒绝图片（模型不支持图片输入等） |
+| `413 image_too_large` | 单张图片超过 10 MiB，或一次请求的图片合计超过 24 MiB |
+| `400 too_many_images` | 一次请求超过 8 张图片 |
 | `400 localapi: "apiKeyMode: exact" needs a non-empty "apiKey"` | `exact` 模式必须同时配置非空的 `apiKey` |
 | `404 no endpoint for …` | 路径末尾没命中端点；参考“路径匹配”一节 |
 | `504` | 任务过长，调大 `requestTimeoutMs` 或简化提示词 |
