@@ -209,6 +209,8 @@ export function presentLogRecord(record, date) {
     ok: record.ok === true,
     ms: record.ms ?? 0,
     auth: record.auth ?? '',
+    cache: typeof record.cache === 'string' ? record.cache : '',
+    cacheRepair: typeof record.cacheRepair === 'string' ? record.cacheRepair : '',
     error: typeof record.error?.code === 'string' ? record.error.code : '',
     request: record.request,
     response: record.response,

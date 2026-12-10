@@ -5,6 +5,7 @@
 
 import { closeServer } from './core/http.js'
 import { resolveOptions } from './core/options.js'
+import { loadReplyCache } from './features/cache.js'
 import { readStore } from './features/config.js'
 import { startRelay } from './server.js'
 
@@ -37,6 +38,13 @@ export async function apply(ctx, config) {
       logBytes: undefined,
       logFile: undefined,
       logError: undefined,
+      replyCache: new Map(),
+      pending: new Map(),
+      cacheRepairs: new Map(),
+      cacheQueue: undefined,
+      cacheBytes: undefined,
+      cacheFile: undefined,
+      cacheError: undefined,
     },
     server: undefined,
     reloading: undefined,
@@ -52,6 +60,9 @@ export async function apply(ctx, config) {
         runtime.server = undefined
         await closeServer(previous)
         runtime.options = nextOptions
+        // Flush queued cache appends, then reload the index from the new file.
+        await (runtime.state.cacheQueue ?? Promise.resolve()).catch(() => undefined)
+        await loadReplyCache(ctx, nextOptions, runtime.state)
         runtime.server = await startRelay(ctx, runtime)
       }
       runtime.reloading = (runtime.reloading ?? Promise.resolve()).then(run, run)
@@ -59,6 +70,7 @@ export async function apply(ctx, config) {
     },
   }
 
+  await loadReplyCache(ctx, runtime.options, runtime.state)
   runtime.server = await startRelay(ctx, runtime)
   ctx.effect(() => async () => {
     await closeServer(runtime.server)

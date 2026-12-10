@@ -8,7 +8,7 @@ import { RelayError } from '../core/errors.js'
 import { readJsonObject, sendJson, sse } from '../core/http.js'
 import { deploymentModel, selectModel } from '../core/models.js'
 import { buildPrompt, lastOpenAiUser } from '../core/prompt.js'
-import { runConversation } from '../core/session.js'
+import { answerOnce } from '../runner.js'
 import { imagePromptParts, openAiImages } from './images.js'
 import { isPing } from './ping.js'
 
@@ -17,7 +17,7 @@ import { isPing } from './ping.js'
  * `stream` receive the same text as ordered deltas, so they need no
  * non-streaming fallback.
  * @param {http.ServerResponse} res Response to write.
- * @param {{id: string, created: number, model: string, text: string, finishReason: string, usage: unknown, sessionId?: string, includeUsage: boolean, latencyMs?: number, ping?: boolean}} payload Answer.
+ * @param {{id: string, created: number, model: string, text: string, finishReason: string, usage: unknown, sessionId?: string, includeUsage: boolean, latencyMs?: number, ping?: boolean, cache?: string}} payload Answer.
  */
 export function writeStream(res, payload) {
   if (res.destroyed) return
@@ -30,6 +30,7 @@ export function writeStream(res, payload) {
   if (typeof payload.sessionId === 'string' && payload.sessionId !== '') headers['x-dsh-session-id'] = payload.sessionId
   if (typeof payload.latencyMs === 'number') headers['x-dsh-latency-ms'] = String(payload.latencyMs)
   if (payload.ping === true) headers['x-dsh-ping'] = 'true'
+  if (typeof payload.cache === 'string' && payload.cache !== '') headers['x-dsh-cache'] = payload.cache
   res.writeHead(200, headers)
   res.flushHeaders?.()
 
@@ -68,14 +69,14 @@ export function writeStream(res, payload) {
  * @param {{workspaceId?: string, running: number, port?: number, modelsCache?: {at: number, ids: string[]}}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response.
+ * @param {Record<string, unknown>} log Request log record this handler annotates.
  */
-export async function chatCompletions(ctx, options, state, req, res) {
+export async function chatCompletions(ctx, options, state, req, res, log) {
   const startedAt = Date.now()
   const body = await readJsonObject(req, options.maxBodyBytes)
 
   const images = imagePromptParts(await openAiImages(lastOpenAiUser(body.messages)?.content))
   const prompt = buildPrompt(body, images.length > 0)
-  const content = [{ type: 'text', text: prompt }, ...images]
   const streaming = body.stream === true
   const includeUsage = streaming && body.stream_options?.include_usage === true
   const requestedModel = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
@@ -114,11 +115,6 @@ export async function chatCompletions(ctx, options, state, req, res) {
   const selection = await selectModel(ctx, options, state, requestedModel)
   const model = selection.model
 
-  if (options.maxConcurrentRuns > 0 && state.running >= options.maxConcurrentRuns) {
-    res.setHeader('retry-after', '2')
-    throw new RelayError(429, `the relay already runs ${state.running} conversations; retry shortly`, 'rate_limited')
-  }
-
   const controller = new AbortController()
   const onClose = () => {
     if (!controller.signal.aborted) {
@@ -127,37 +123,39 @@ export async function chatCompletions(ctx, options, state, req, res) {
   }
   res.on('close', onClose)
 
-  state.running += 1
   try {
-    const result = await runConversation(
-      ctx,
-      options,
-      state,
-      content,
-      controller.signal,
-    )
+    const answer = await answerOnce(ctx, options, state, log, res, prompt, images, controller.signal, 'openai')
+    const reply = answer.reply
     const id = `chatcmpl-${randomUUID().replaceAll('-', '')}`
     const created = Math.floor(Date.now() / 1000)
-    const usage = result.usage
-    ctx.logger.info(
-      `localapi: completed session ${result.sessionId} in ${Date.now() - startedAt} ms `
-      + `(prompt ${prompt.length} chars, answer ${result.text.length} chars)`,
-    )
+    const usage = reply.usage
+    if (answer.cache === 'miss') {
+      ctx.logger.info(
+        `localapi: completed session ${reply.sessionId} in ${Date.now() - startedAt} ms `
+        + `(prompt ${prompt.length} chars, answer ${reply.text.length} chars)`,
+      )
+    } else {
+      ctx.logger.info(`localapi: replayed a cached answer (${answer.cache}) in ${Date.now() - startedAt} ms`)
+    }
 
     if (streaming) {
       writeStream(res, {
         id,
         created,
         model,
-        text: result.text,
-        finishReason: result.finishReason,
+        text: reply.text,
+        finishReason: reply.finishReason,
         usage,
-        sessionId: result.sessionId,
+        sessionId: reply.sessionId,
         includeUsage,
+        cache: answer.cache === 'miss' ? undefined : answer.cache,
       })
       return
     }
 
+    const cacheHeaders = answer.cache === 'miss' ? {} : { 'x-dsh-cache': answer.cache }
+    const sessionHeaders = typeof reply.sessionId === 'string' && reply.sessionId !== ''
+      ? { 'x-dsh-session-id': reply.sessionId } : {}
     sendJson(res, 200, {
       id,
       object: 'chat.completion',
@@ -165,13 +163,12 @@ export async function chatCompletions(ctx, options, state, req, res) {
       model,
       choices: [{
         index: 0,
-        message: { role: 'assistant', content: result.text },
-        finish_reason: result.finishReason,
+        message: { role: 'assistant', content: reply.text },
+        finish_reason: reply.finishReason,
       }],
       ...(usage === undefined ? {} : { usage }),
-    }, { 'x-dsh-session-id': result.sessionId })
+    }, { ...sessionHeaders, ...cacheHeaders })
   } finally {
-    state.running -= 1
     res.off('close', onClose)
   }
 }

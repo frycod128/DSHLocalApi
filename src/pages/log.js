@@ -20,6 +20,8 @@ function renderLogItem(record) {
   if (record.category) meta.push(record.category === 'api' ? 'API' : '服务器')
   if (record.route) meta.push(`路由 ${escapeHtml(record.route)}`)
   if (record.auth) meta.push(`密钥 ${escapeHtml(record.auth)}`)
+  if (record.cache) meta.push(`缓存 <code>${escapeHtml(record.cache)}</code>`)
+  if (record.cacheRepair) meta.push(`缓存修复 <code>${escapeHtml(record.cacheRepair)}</code>`)
   if (record.error) meta.push(`错误 <code>${escapeHtml(record.error)}</code>`)
   const bodies = []
   if (record.request !== undefined) bodies.push(['请求体', record.request])

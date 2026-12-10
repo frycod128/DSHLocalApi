@@ -30,6 +30,14 @@ const CONFIG_BODY = `
       <div class="field"><label for="logRequests">请求日志</label><select id="logRequests" name="logRequests"><option value="true">开启（每个请求一行 JSON）</option><option value="false">关闭</option></select><div class="hint">记录请求体与答复体（每侧最多 32 KiB），成功与失败都写一行；不记录会话中间过程。</div></div>
       <div class="field"><label for="logPath">日志路径</label><input id="logPath" name="logPath" type="text" spellcheck="false" class="mono"><div class="hint">留空写入 <code>~/.dsh/localapi/requests.jsonl</code>；超过大小后轮转为 <code>.1</code>。</div></div>
       <div class="field number"><label for="logMaxBytes">日志上限（字节）</label><input id="logMaxBytes" name="logMaxBytes" type="number" min="4096" step="4096"><div class="hint">超过后把当前文件改名为 <code>.1</code> 并重新开始，最小 4096，默认 8388608。</div></div>
+      <div class="field"><label for="replyCache">回复缓存</label><select id="replyCache" name="replyCache"><option value="true">开启（相同输入直接回放）</option><option value="false">关闭</option></select><div class="hint">输入完全一致时直接返回历史答复，不再请求模型；匹配依据是拼接后的提示词与图片内容（不含 model 等字段）。</div></div>
+      <div class="suboptions" id="cacheChildren"__CACHE_HIDDEN__>
+        <p class="note">「回复缓存」的子选项：仅在回复缓存开启时可见可选；关闭回复缓存时它们不生效。</p>
+        <div class="field"><label for="cachePath">缓存路径</label><input id="cachePath" name="cachePath" type="text" spellcheck="false" class="mono"__CACHE_DISABLED__><div class="hint">留空写入 <code>~/.dsh/localapi/cache.jsonl</code>；删除该文件即可清空缓存。</div></div>
+        <div class="field number"><label for="cacheMaxEntries">缓存条数上限</label><input id="cacheMaxEntries" name="cacheMaxEntries" type="number" min="1" step="1"__CACHE_DISABLED__><div class="hint">超出后丢弃最久未命中的条目，默认 500。</div></div>
+        <div class="field sub"><label for="cacheUnarchiveOnHit">命中时取消归档</label><select id="cacheUnarchiveOnHit" name="cacheUnarchiveOnHit"__CACHE_DISABLED__><option value="true">开启（命中时恢复为活跃对话）</option><option value="false">关闭</option></select><div class="hint">缓存命中的对话如果已被归档，命中时自动取消归档，让它重新出现在对话列表里。默认开启。</div></div>
+        <div class="field sub"><label for="cacheRestoreMissingOnHit">命中时恢复缺失对话</label><select id="cacheRestoreMissingOnHit" name="cacheRestoreMissingOnHit"__CACHE_DISABLED__><option value="true">开启（不存在时重建该对话）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法而无法识别到对话列表时，用缓存里的提示词与答复重建一个对话。默认关闭；开启后重建的状态跟随上面的「命中时取消归档」：开启则恢复为活跃对话，关闭则恢复为归档状态。</div></div>
+      </div>
       <div class="row" style="margin-top:16px">
         <button class="primary" id="save" type="submit">保存</button>
         <span class="msg" id="msg"></span>
@@ -42,9 +50,10 @@ const CONFIG_SCRIPT = `
 const data = window.__LOCALAPI_DATA__ || {};
 const config = data.config || {};
 const $ = (id) => document.getElementById(id);
-const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes'];
-const NUMBERS = new Set(['port','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logMaxBytes']);
-const BOOLEANS = new Set(['logRequests']);
+const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes','replyCache','cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit'];
+const NUMBERS = new Set(['port','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logMaxBytes','cacheMaxEntries']);
+const BOOLEANS = new Set(['logRequests','replyCache','cacheUnarchiveOnHit','cacheRestoreMissingOnHit']);
+const CACHE_CHILDREN = ['cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit'];
 
 for (const field of FIELDS) {
   const node = $(field);
@@ -52,6 +61,20 @@ for (const field of FIELDS) {
   const value = config[field];
   node.value = value === undefined || value === null ? '' : String(value);
 }
+
+// The cache sub-options are visible and editable only while the reply cache is
+// on. An empty value means "use the plugin default", which has the cache on.
+function syncCacheChildren() {
+  const enabled = $('replyCache').value !== 'false';
+  const group = $('cacheChildren');
+  if (group) group.hidden = !enabled;
+  for (const field of CACHE_CHILDREN) {
+    const node = $(field);
+    if (node) node.disabled = !enabled;
+  }
+}
+syncCacheChildren();
+$('replyCache').addEventListener('change', syncCacheChildren);
 
 function showMsg(text, kind) {
   const node = $('msg');
@@ -147,6 +170,11 @@ export function configPage(options) {
       logRequests: options.logRequests,
       logPath: options.logPath,
       logMaxBytes: options.logMaxBytes,
+      replyCache: options.replyCache,
+      cachePath: options.cachePath,
+      cacheMaxEntries: options.cacheMaxEntries,
+      cacheUnarchiveOnHit: options.cacheUnarchiveOnHit,
+      cacheRestoreMissingOnHit: options.cacheRestoreMissingOnHit,
     },
   })
 }
@@ -157,5 +185,9 @@ export function configPage(options) {
  * @returns {string} HTML document.
  */
 export function renderConfigPage(data) {
-  return shell('本地 API 中转 · 配置', 'config', CONFIG_BODY, data, CONFIG_SCRIPT)
+  const cacheOff = data?.config?.replyCache === false
+  const body = CONFIG_BODY
+    .replaceAll('__CACHE_HIDDEN__', cacheOff ? ' hidden' : '')
+    .replaceAll('__CACHE_DISABLED__', cacheOff ? ' disabled' : '')
+  return shell('本地 API 中转 · 配置', 'config', body, data, CONFIG_SCRIPT)
 }

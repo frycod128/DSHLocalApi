@@ -24,6 +24,7 @@ const INDEX_BODY = `
       <dt>权限</dt><dd id="permissions"></dd>
       <dt>并发 / 超时</dt><dd id="limits"></dd>
       <dt>请求日志</dt><dd id="logPath"></dd>
+      <dt>回复缓存</dt><dd id="replyCache"></dd>
     </dl>
   </section>
 
@@ -54,6 +55,7 @@ setText('model', data.model || '');
 setText('permissions', data.permissions || '');
 setText('limits', data.limits || '');
 setText('logPath', data.logPath || '已关闭');
+setText('replyCache', data.replyCache || '已关闭');
 $('prompt').value = data.testPrompt || '只回复两个字符：ok';
 
 function copyFrom(id, button) {
@@ -183,6 +185,11 @@ export async function testPage(ctx, options, state) {
     logPath: options.logRequests
       ? (options.logPath === '' ? '~/.dsh/localapi/requests.jsonl' : options.logPath)
       : '已关闭（logRequests: false）',
+    replyCache: options.replyCache
+      ? `已开启 · ${options.cachePath === '' ? '~/.dsh/localapi/cache.jsonl' : options.cachePath}`
+        + ` · 命中时取消归档 ${options.cacheUnarchiveOnHit ? '开' : '关'}`
+        + ` · 命中时恢复缺失对话 ${options.cacheRestoreMissingOnHit ? '开' : '关'}`
+      : '已关闭（replyCache: false）',
     testPrompt: '只回复两个字符：ok',
   })
 }

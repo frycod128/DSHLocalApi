@@ -25,6 +25,12 @@ export const DEFAULTS = {
   logRequests: true,
   logPath: '',
   logMaxBytes: 8 * 1024 * 1024,
+  replyCache: true,
+  cachePath: '',
+  cacheMaxEntries: 500,
+  /** Reply-cache sub-options: only effective while `replyCache` is true. */
+  cacheUnarchiveOnHit: true,
+  cacheRestoreMissingOnHit: false,
 }
 
 const SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
@@ -75,6 +81,21 @@ export function resolveOptions(config) {
   }
   if (!Number.isInteger(options.logMaxBytes) || options.logMaxBytes < 4096) {
     throw new Error('localapi: "logMaxBytes" must be an integer of at least 4096')
+  }
+  if (typeof options.replyCache !== 'boolean') {
+    throw new Error('localapi: "replyCache" must be true or false')
+  }
+  if (typeof options.cachePath !== 'string') {
+    throw new Error('localapi: "cachePath" must be a string ("" uses ~/.dsh/localapi/cache.jsonl)')
+  }
+  if (!Number.isInteger(options.cacheMaxEntries) || options.cacheMaxEntries < 1) {
+    throw new Error('localapi: "cacheMaxEntries" must be a positive integer')
+  }
+  if (typeof options.cacheUnarchiveOnHit !== 'boolean') {
+    throw new Error('localapi: "cacheUnarchiveOnHit" must be true or false')
+  }
+  if (typeof options.cacheRestoreMissingOnHit !== 'boolean') {
+    throw new Error('localapi: "cacheRestoreMissingOnHit" must be true or false')
   }
   if (!SANDBOX_MODES.has(options.sandboxMode)) {
     throw new Error(`localapi: "sandboxMode" must be one of ${[...SANDBOX_MODES].join(', ')}`)

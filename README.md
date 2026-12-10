@@ -12,6 +12,7 @@
 - 每个模型请求 = 一个新对话（`ping` 探测除外）；服务本身不保存多轮状态
 - 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/log` 是请求日志页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
 - 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转，可用 `/log` 在线查询
+- 回复缓存：默认开启，提示词与图片内容完全一致时直接回放历史答复；默认写入 `~/.dsh/localapi/cache.jsonl`，按 LRU 淘汰
 
 ## 启用
 
@@ -51,6 +52,11 @@
 | `logRequests` | `true` | 是否记录请求日志 |
 | `logPath` | `""` | 日志文件路径；空字符串表示 `~/.dsh/localapi/requests.jsonl` |
 | `logMaxBytes` | `8388608` | 单个日志文件的大小上限，最小 4096 |
+| `replyCache` | `true` | 是否复用历史答复；关闭后每次都新建对话并请求模型 |
+| `cachePath` | `""` | 缓存文件路径；空字符串表示 `~/.dsh/localapi/cache.jsonl` |
+| `cacheMaxEntries` | `500` | 缓存条数上限；超出后按最久未命中淘汰并重写文件 |
+| `cacheUnarchiveOnHit` | `true` | 命中时若原对话已归档，自动取消归档 |
+| `cacheRestoreMissingOnHit` | `false` | 命中时若原对话已消失，用缓存内容重建一个新对话 |
 
 ## 接口
 
@@ -65,7 +71,7 @@
 | `GET /log`（或 `/logs`） | 浏览器控制台：请求日志查询；`?format=json` 返回视图模型 |
 | `GET /config` | 浏览器控制台：配置页 |
 | `POST /_config` | 保存配置：写插件自有存储并就地重绑监听（要求同源请求） |
-| `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode`）与配置存储 |
+| `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode` / 回复缓存）与配置存储 |
 
 浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）与 `POST /_config`（保存配置）另外要求同源请求，因此第三方页面无法驱动。其余 API 接口按 `apiKeyMode` 校验凭据。
 
@@ -200,6 +206,18 @@ Anthropic 形状：
 
 页面会固定显示**日志里最早的一条记录**（跨 `.1` 轮转文件），并给出总条数、当前条件命中条数与本次显示的条数；每条记录可展开查看请求体与答复体（页面里每侧预览 1200 字符，完整内容走 `?format=json`）。
 
+## 回复缓存
+
+默认开启。缓存键是**拼接后的提示词文本 + 按顺序的图片字节**的 SHA-256；`model`、`temperature`、`max_tokens`、消息组织方式都不参与匹配，所以同一模型输入换一种写法仍会命中。OpenAI 与 Anthropic 两种方言共享同一份缓存。
+
+- **命中**：直接从 `~/.dsh/localapi/cache.jsonl`（可用 `cachePath` 改）回放答复，不再新建对话；响应头带 `x-dsh-cache: hit`，`x-dsh-session-id` 仍指向最初产生该答复的对话。
+- **并发合并**：相同输入在第一个请求还没结束时再次到达，会共用同一次运行，响应头带 `x-dsh-cache: shared`，不会重复请求模型。
+- **只缓存正常结束**：只有 `finish_reason: stop` 的答复会写入；截断（`length`）、超时、错误以及需要人工输入的回合不缓存，日志里记 `cache: "skipped"`。
+- **持久化与淘汰**：每次成功答复追加一行 JSONL；重启后重新载入。超过 `cacheMaxEntries`（默认 500）时丢弃最久未命中的条目并重写文件。
+- **命中修复**：`cacheUnarchiveOnHit`（默认开启）在命中时若原对话已归档会自动取消归档；`cacheRestoreMissingOnHit`（默认关闭）在确认原对话已消失时，用缓存里的提示词与答复重建一个新对话，并把新 id 写回缓存。存储读不出来时视为“未知”，不会重建。
+- **并发额度**：缓存命中与合并的请求都不占用 `maxConcurrentRuns` 名额。
+- **日志与页面**：请求日志记录 `cache`（`hit` / `shared` / `skipped`）、`cacheKey`（前 16 位）与 `cacheRepair`（`unarchived` / `restored` / `archived`）；`/log` 页会显示缓存标记，`/config` 页提供上面五个配置项，`/info.behavior` 暴露 `replyCache`、`replyCacheUnarchiveOnHit`、`replyCacheRestoreMissingOnHit`。
+
 ## 行为
 
 - **过程留在 DSH**：中间的思考、工具调用、文件读写与验证全部发生在 DSH 会话内部，HTTP 只返回**最终答复**（最后一条助手消息的文本）；要查看过程，打开 DSH 里对应的对话即可。
@@ -215,13 +233,14 @@ Anthropic 形状：
 - **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含模型侧前缀缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，模型侧缓存命中另列 `cache_read_input_tokens`。
 - **配置**：配置页保存后只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
 - **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示。
+- **回复缓存**：默认开启，相同模型输入直接回放历史答复，不新建对话、不占用并发数；命中时响应带 `x-dsh-cache: hit`，与正在运行的相同请求合并时带 `shared`。缓存只记录正常结束（`finish_reason: stop`）的答复；截断、超时、错误与需要人工输入的回合不缓存。请求日志记录 `cache` / `cacheKey` / `cacheRepair`。
 - **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
 
 ## 限制
 
 - 只接受回环请求，且刻意不返回 CORS 头：浏览器页面无法直接调用。
 - 不支持文件输入、多轮上下文、Anthropic 的 tool_use / tool_result 回放（`tool_result` 里的文本会被拼进提示词，工具调用本身不返回给客户端）；图片输入支持 png/jpeg/webp/gif，见“图片输入”。
-- 本版本仍没有回复缓存：相同提示词 + 图片的请求每次都会新建对话并请求模型，不会回放历史答复，也没有 `replyCache` / `cachePath` 配置项或 `x-dsh-cache` 响应头。
+- 回复缓存命中不会再请求模型，但如果原对话已被归档或被删除，默认会取消归档；可选的重建子选项默认关闭。缓存键只覆盖提示词与图片字节，`model`、`temperature` 等不参与匹配。
 - 每个模型请求都会新建一个对话（`ping` 探测除外）；频繁调用会在默认工作区留下较多会话，可自行归档。
 - 新建的对话在运行结束后仍保持为活动会话（和你在 GUI 里打开过的对话一样），因此高频长期调用会累积会话对象与内存；DSH 不会自动删除会话。
 - 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由（除非开了 `modelMode: exact`，那时只做目录校验）。

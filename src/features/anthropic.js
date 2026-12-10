@@ -12,7 +12,7 @@ import { RelayError } from '../core/errors.js'
 import { readJsonObject, sendJson } from '../core/http.js'
 import { deploymentModel, selectModel } from '../core/models.js'
 import { anthropicPrompt, anthropicUsage, lastAnthropicUser } from '../core/prompt.js'
-import { runConversation } from '../core/session.js'
+import { answerOnce } from '../runner.js'
 import { anthropicImages, imagePromptParts } from './images.js'
 import { isPing } from './ping.js'
 
@@ -39,7 +39,7 @@ export function anthropicMessage(payload) {
  * Write one Anthropic Messages stream. The answer exists before the first byte,
  * so the events carry real usage from the start.
  * @param {http.ServerResponse} res Response to write.
- * @param {{id: string, model: string, text: string, finishReason: string, usage?: unknown, sessionId?: string, latencyMs?: number, ping?: boolean}} payload Answer.
+ * @param {{id: string, model: string, text: string, finishReason: string, usage?: unknown, sessionId?: string, latencyMs?: number, ping?: boolean, cache?: string}} payload Answer.
  */
 export function writeAnthropicStream(res, payload) {
   if (res.destroyed) return
@@ -52,6 +52,7 @@ export function writeAnthropicStream(res, payload) {
   if (typeof payload.sessionId === 'string' && payload.sessionId !== '') headers['x-dsh-session-id'] = payload.sessionId
   if (typeof payload.latencyMs === 'number') headers['x-dsh-latency-ms'] = String(payload.latencyMs)
   if (payload.ping === true) headers['x-dsh-ping'] = 'true'
+  if (typeof payload.cache === 'string' && payload.cache !== '') headers['x-dsh-cache'] = payload.cache
   res.writeHead(200, headers)
   res.flushHeaders?.()
 
@@ -148,13 +149,13 @@ export async function countTokens(ctx, options, req, res) {
  * @param {{workspaceId?: string, running: number, port?: number, modelsCache?: {at: number, ids: string[]}}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response to write.
+ * @param {Record<string, unknown>} log Request log record this handler annotates.
  */
-export async function anthropicMessages(ctx, options, state, req, res) {
+export async function anthropicMessages(ctx, options, state, req, res, log) {
   const startedAt = Date.now()
   const body = await readJsonObject(req, options.maxBodyBytes)
   const images = imagePromptParts(await anthropicImages(lastAnthropicUser(body)?.content))
   const prompt = anthropicPrompt(body, images.length > 0)
-  const content = [{ type: 'text', text: prompt }, ...images]
   const streaming = body.stream === true
   const requestedModel = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
   if (isPing(prompt, images.length)) {
@@ -184,11 +185,6 @@ export async function anthropicMessages(ctx, options, state, req, res) {
   const selection = await selectModel(ctx, options, state, requestedModel)
   const model = selection.model
 
-  if (options.maxConcurrentRuns > 0 && state.running >= options.maxConcurrentRuns) {
-    res.setHeader('retry-after', '2')
-    throw new RelayError(429, `the relay already runs ${state.running} conversations; retry shortly`, 'rate_limited')
-  }
-
   const controller = new AbortController()
   const onClose = () => {
     if (!controller.signal.aborted) {
@@ -197,30 +193,32 @@ export async function anthropicMessages(ctx, options, state, req, res) {
   }
   res.on('close', onClose)
 
-  state.running += 1
   try {
-    const result = await runConversation(
-      ctx,
-      options,
-      state,
-      content,
-      controller.signal,
-    )
+    const answer = await answerOnce(ctx, options, state, log, res, prompt, images, controller.signal, 'anthropic')
+    const reply = answer.reply
     const payload = {
       id: `msg_${randomUUID().replaceAll('-', '')}`,
       model,
-      text: result.text,
-      finishReason: result.finishReason,
-      usage: result.usage,
-      sessionId: result.sessionId,
+      text: reply.text,
+      finishReason: reply.finishReason,
+      usage: reply.usage,
+      sessionId: reply.sessionId,
+      cache: answer.cache === 'miss' ? undefined : answer.cache,
+    }
+    if (answer.cache === 'miss') {
+      ctx.logger.info(`localapi: completed session ${reply.sessionId} in ${Date.now() - startedAt} ms (anthropic)`)
+    } else {
+      ctx.logger.info(`localapi: replayed a cached answer (${answer.cache}) in ${Date.now() - startedAt} ms (anthropic)`)
     }
     if (streaming) {
       writeAnthropicStream(res, payload)
       return
     }
-    sendJson(res, 200, anthropicMessage(payload), { 'x-dsh-session-id': result.sessionId })
+    const cacheHeaders = answer.cache === 'miss' ? {} : { 'x-dsh-cache': answer.cache }
+    const sessionHeaders = typeof reply.sessionId === 'string' && reply.sessionId !== ''
+      ? { 'x-dsh-session-id': reply.sessionId } : {}
+    sendJson(res, 200, anthropicMessage(payload), { ...sessionHeaders, ...cacheHeaders })
   } finally {
-    state.running -= 1
     res.off('close', onClose)
   }
 }

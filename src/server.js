@@ -23,7 +23,7 @@ import { logPage } from './pages/log.js'
  * Handle every HTTP request on the relay.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}, replyCache?: Map<string, object>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<void>>}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response.
  * @param {Record<string, unknown>} log Request log record this handler annotates.
@@ -103,6 +103,11 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
           model: deploymentModel(ctx, options),
           configStore: storePath(),
           requestLog: options.logRequests ? logTarget(options) : 'disabled',
+          replyCache: options.replyCache
+            ? (options.cachePath === '' ? '~/.dsh/localapi/cache.jsonl' : options.cachePath)
+            : 'disabled',
+          replyCacheUnarchiveOnHit: options.replyCache && options.cacheUnarchiveOnHit,
+          replyCacheRestoreMissingOnHit: options.replyCache && options.cacheRestoreMissingOnHit,
         },
       })
       return
@@ -142,11 +147,11 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
     return
   }
   if (req.method === 'POST' && target.operation === 'chat') {
-    await chatCompletions(ctx, options, state, req, res)
+    await chatCompletions(ctx, options, state, req, res, log)
     return
   }
   if (req.method === 'POST' && target.operation === 'messages') {
-    await anthropicMessages(ctx, options, state, req, res)
+    await anthropicMessages(ctx, options, state, req, res, log)
     return
   }
   throw new RelayError(404, `no route for ${req.method} ${url.pathname}`, 'not_found')

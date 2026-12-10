@@ -1,6 +1,6 @@
 {
   "name": "@local/localapi",
-  "version": "26.12.1",
+  "version": "26.12.2",
   "private": true,
   "description": "Loopback OpenAI- and Anthropic-compatible relay that runs one DeepSeek Harness conversation per request in the default workspace, with a browser console and a request log.",
   "license": "MIT",
@@ -13,6 +13,9 @@
     "url": "https://github.com/frycod128/DSHLocalApi/issues"
   },
   "type": "module",
+  "scripts": {
+    "test": "node --test test/reply-cache.test.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
