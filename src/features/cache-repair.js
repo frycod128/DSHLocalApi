@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { IMAGE_ONLY_PROMPT } from '../core/prompt.js'
 import { resolveWorkspace } from '../core/session.js'
-import { rememberReply } from './cache.js'
+import { forgetReply, rememberReply } from './cache.js'
 
 /**
  * Read the Workspace registry's durable archive set defensively: a composition
@@ -170,23 +170,27 @@ export async function restoreCachedConversation(ctx, options, state, entry, prom
 }
 
 /**
- * Apply both reply-cache hit repairs to one stored entry.
+ * Apply the reply-cache hit repairs to one stored entry.
  *
  * The archive option lifts a hidden conversation back onto the list. The
  * restore option rebuilds a conversation that no longer exists; whether the
  * rebuilt one lands active or archived is decided by the archive option, as the
  * two are parent and sub-option.
+ *
+ * Its own sub-option, the clear option, is the opposite choice for that same
+ * missing conversation and only applies while the parent is off: the stale
+ * entry is dropped and the caller answers the request as a cache miss.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, replyCache?: Map<string, object>, cacheRepairs?: Map<string, Promise<void>>}} state Per-server state.
- * @param {{sessionId?: string, text: string, usage?: unknown, model?: string, prompt?: string}} entry Cached reply, updated when rebuilt.
+ * @param {{workspaceId?: string, replyCache?: Map<string, object>, cacheQueue?: Promise<void>, cacheRepairs?: Map<string, Promise<boolean>>}} state Per-server state.
+ * @param {{key?: string, sessionId?: string, text: string, usage?: unknown, model?: string, prompt?: string}} entry Cached reply, updated when rebuilt.
  * @param {string} prompt Prompt that produced the cached answer.
  * @param {Record<string, unknown>} log Request-log record, annotated with what was repaired.
- * @returns {Promise<void>} settlement after every repair attempt.
+ * @returns {Promise<boolean>} whether the entry was dropped, which makes the caller answer as a cache miss.
  */
 export async function repairCachedConversationNow(ctx, options, state, entry, prompt, log) {
   const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId : ''
-  if (sessionId === '') return
+  if (sessionId === '') return false
   const repairs = []
   const archived = readArchivedSessionIds(ctx)?.has(sessionId) === true
 
@@ -202,38 +206,57 @@ export async function repairCachedConversationNow(ctx, options, state, entry, pr
     }
   }
 
-  if (options.cacheRestoreMissingOnHit && (await cachedConversationPresence(ctx, sessionId)) === 'missing') {
-    let rebuilt
-    try {
-      rebuilt = await restoreCachedConversation(ctx, options, state, entry, prompt)
-    } catch (error) {
-      ctx.logger.warn(
-        `localapi: could not rebuild the missing cached conversation "${sessionId}": `
-        + `${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
-    if (typeof rebuilt === 'string' && rebuilt !== '') {
-      entry.sessionId = rebuilt
-      repairs.push('restored')
-      if (!options.cacheUnarchiveOnHit) {
-        try {
-          await ctx.workspaceRegistry.archiveSession(rebuilt)
-          repairs.push('archived')
-        } catch (error) {
-          ctx.logger.warn(
-            `localapi: could not archive the rebuilt conversation "${rebuilt}": `
-            + `${error instanceof Error ? error.message : String(error)}`,
-          )
-        }
+  // The two missing-conversation choices are parent and sub-option: while the
+  // restore option rebuilds the conversation the entry must stay, so only its
+  // closed state lets the clear option drop the stale entry instead.
+  const restore = options.cacheRestoreMissingOnHit === true
+  const clear = options.cacheClearMissingOnHit === true && !restore
+  let dropped = false
+  if ((restore || clear) && (await cachedConversationPresence(ctx, sessionId)) === 'missing') {
+    if (restore) {
+      let rebuilt
+      try {
+        rebuilt = await restoreCachedConversation(ctx, options, state, entry, prompt)
+      } catch (error) {
+        ctx.logger.warn(
+          `localapi: could not rebuild the missing cached conversation "${sessionId}": `
+          + `${error instanceof Error ? error.message : String(error)}`,
+        )
       }
-      // Persist the repaired id so later hits address the rebuilt conversation.
-      rememberReply(ctx, options, state, entry)
+      if (typeof rebuilt === 'string' && rebuilt !== '') {
+        entry.sessionId = rebuilt
+        repairs.push('restored')
+        if (!options.cacheUnarchiveOnHit) {
+          try {
+            await ctx.workspaceRegistry.archiveSession(rebuilt)
+            repairs.push('archived')
+          } catch (error) {
+            ctx.logger.warn(
+              `localapi: could not archive the rebuilt conversation "${rebuilt}": `
+              + `${error instanceof Error ? error.message : String(error)}`,
+            )
+          }
+        }
+        // Persist the repaired id so later hits address the rebuilt conversation.
+        rememberReply(ctx, options, state, entry)
+      }
+    } else if (forgetReply(ctx, options, state, typeof entry.key === 'string' ? entry.key : '')) {
+      dropped = true
+      repairs.push('cleared')
     }
   }
 
-  if (repairs.length === 0) return
-  log.cacheRepair = repairs.join('+')
-  ctx.logger.info(`localapi: cache hit repaired conversation "${entry.sessionId}" (${log.cacheRepair})`)
+  if (repairs.length > 0) {
+    log.cacheRepair = repairs.join('+')
+    if (dropped) {
+      ctx.logger.info(
+        `localapi: cache hit dropped the entry of the missing conversation "${sessionId}" (${log.cacheRepair})`,
+      )
+    } else {
+      ctx.logger.info(`localapi: cache hit repaired conversation "${entry.sessionId}" (${log.cacheRepair})`)
+    }
+  }
+  return dropped
 }
 
 /**
@@ -242,17 +265,18 @@ export async function repairCachedConversationNow(ctx, options, state, entry, pr
  * warning: the cached answer is still replayed.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, replyCache?: Map<string, object>, cacheRepairs?: Map<string, Promise<void>>}} state Per-server state.
- * @param {{sessionId?: string}} entry Cached reply.
+ * @param {{workspaceId?: string, replyCache?: Map<string, object>, cacheQueue?: Promise<void>, cacheRepairs?: Map<string, Promise<boolean>>}} state Per-server state.
+ * @param {{key?: string, sessionId?: string}} entry Cached reply.
  * @param {string} prompt Prompt that produced the cached answer.
  * @param {Record<string, unknown>} log Request-log record.
- * @returns {Promise<void>} settlement after the repair (or an already running one).
+ * @returns {Promise<boolean>} whether the entry was dropped, which makes the caller answer as a cache miss.
  */
 export function repairCachedConversation(ctx, options, state, entry, prompt, log) {
-  if (options.replyCache !== true) return Promise.resolve()
-  if (!options.cacheUnarchiveOnHit && !options.cacheRestoreMissingOnHit) return Promise.resolve()
+  if (options.replyCache !== true) return Promise.resolve(false)
+  const clearing = options.cacheClearMissingOnHit === true && options.cacheRestoreMissingOnHit !== true
+  if (!options.cacheUnarchiveOnHit && !options.cacheRestoreMissingOnHit && !clearing) return Promise.resolve(false)
   const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId : ''
-  if (sessionId === '') return Promise.resolve()
+  if (sessionId === '') return Promise.resolve(false)
   const repairs = state.cacheRepairs instanceof Map ? state.cacheRepairs : (state.cacheRepairs = new Map())
   const inflight = repairs.get(sessionId)
   if (inflight !== undefined) return inflight
@@ -262,6 +286,7 @@ export function repairCachedConversation(ctx, options, state, entry, prompt, log
         `localapi: could not repair the cached conversation "${sessionId}": `
         + `${error instanceof Error ? error.message : String(error)}`,
       )
+      return false
     })
     .finally(() => { repairs.delete(sessionId) })
   repairs.set(sessionId, task)

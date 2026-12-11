@@ -34,7 +34,7 @@
 
 `/config` 页面只把与默认值不同的项填进表单：**没有填写的输入框是空白的，灰色占位文字就是实际生效的取值**（`workspacePath`、`agentPreset`、`modelName`、`logPath`、`cachePath` 由 DSH 在运行时解析成实际的路径、预设 id、模型 id 与文件路径）；**没有单独设置过的下拉框显示实际生效的选项**。保存时留空的输入框和保持默认项的下拉框不会写入 `config.json`，因此清空某项、再保存，就会回到 Loader 行或内置默认值。点「恢复默认」会把输入框清空、下拉框选回实际生效的选项，保存后生效。如果只想给一次性初始值，也可以写 Loader 行的 `config`（例如 bundle 的 `cordis.patch.yml`）；它不会被浏览器保存覆盖写回。
 
-相关设置折叠为子选项，仅在父项处于对应状态时显示：`apiKey` 归在 `apiKeyMode` 下（仅 `exact`）；`agentPreset` 与 `modelName` 归在 `modelMode` 下（`agentPreset` 仅 `exact`，`modelName` 始终显示）；`approvalPolicy` 归在 `sandboxMode` 下（仅 `workspace-write`）；`logPath`、`logMaxBytes` 归在 `logRequests` 下（仅开启）；`cachePath`、`cacheMaxEntries`、`cacheUnarchiveOnHit`、`cacheRestoreMissingOnHit` 归在 `replyCache` 下（仅开启）。隐藏时字段保留已保存的值，不会被清空；切换父项与点「恢复默认」都会同步子选项组的显示与可用状态。
+相关设置折叠为子选项，仅在父项处于对应状态时显示：`apiKey` 归在 `apiKeyMode` 下（仅 `exact`）；`agentPreset` 与 `modelName` 归在 `modelMode` 下（`agentPreset` 仅 `exact`，`modelName` 始终显示）；`approvalPolicy` 归在 `sandboxMode` 下（仅 `workspace-write`）；`logPath`、`logMaxBytes` 归在 `logRequests` 下（仅开启）；`cachePath`、`cacheMaxEntries`、`cacheUnarchiveOnHit`、`cacheRestoreMissingOnHit` 归在 `replyCache` 下（仅开启）；`cacheClearMissingOnHit` 又归在 `cacheRestoreMissingOnHit` 下（仅该项关闭时显示，同时随 `replyCache` 关闭一并折叠）。隐藏时字段保留已保存的值，不会被清空；切换父项与点「恢复默认」都会同步子选项组的显示与可用状态。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
@@ -59,6 +59,7 @@
 | `cacheMaxEntries` | `500` | 缓存条数上限；超出后按最久未命中淘汰并重写文件 |
 | `cacheUnarchiveOnHit` | `true` | 命中时若原对话已归档，自动取消归档 |
 | `cacheRestoreMissingOnHit` | `false` | 命中时若原对话已消失，用缓存内容重建一个新对话 |
+| `cacheClearMissingOnHit` | `false` | `cacheRestoreMissingOnHit` 的子选项：该项关闭时，命中缓存但对话已消失会删除对应条目，并把这次请求按未命中重新运行模型 |
 
 ## 接口
 
@@ -216,9 +217,9 @@ Anthropic 形状：
 - **并发合并**：相同输入在第一个请求还没结束时再次到达，会共用同一次运行，响应头带 `x-dsh-cache: shared`，不会重复请求模型。
 - **只缓存正常结束**：只有 `finish_reason: stop` 的答复会写入；截断（`length`）、超时、错误以及需要人工输入的回合不缓存，日志里记 `cache: "skipped"`。
 - **持久化与淘汰**：每次成功答复追加一行 JSONL；重启后重新载入。超过 `cacheMaxEntries`（默认 500）时丢弃最久未命中的条目并重写文件。
-- **命中修复**：`cacheUnarchiveOnHit`（默认开启）在命中时若原对话已归档会自动取消归档；`cacheRestoreMissingOnHit`（默认关闭）在确认原对话已消失时，用缓存里的提示词与答复重建一个新对话，并把新 id 写回缓存。存储读不出来时视为“未知”，不会重建。
+- **命中修复**：`cacheUnarchiveOnHit`（默认开启）在命中时若原对话已归档会自动取消归档；`cacheRestoreMissingOnHit`（默认关闭）在确认原对话已消失时，用缓存里的提示词与答复重建一个新对话，并把新 id 写回缓存。它的子选项 `cacheClearMissingOnHit`（默认关闭，仅在父项关闭时生效）走另一条路：删除这条失效缓存，并把当前请求当作未命中——重新运行模型，新答复照常写回缓存。两个分支互斥，父项开启时由重建接管；存储读不出来时视为“未知”，既不重建也不删除。
 - **并发额度**：缓存命中与合并的请求都不占用 `maxConcurrentRuns` 名额。
-- **日志与页面**：请求日志记录 `cache`（`hit` / `shared` / `skipped`）、`cacheKey`（前 16 位）与 `cacheRepair`（`unarchived` / `restored` / `archived`）；`/log` 页会显示缓存标记，`/config` 页提供上面五个配置项，`/info.behavior` 暴露 `replyCache`、`replyCacheUnarchiveOnHit`、`replyCacheRestoreMissingOnHit`。
+- **日志与页面**：请求日志记录 `cache`（`hit` / `shared` / `skipped`）、`cacheKey`（前 16 位）与 `cacheRepair`（`unarchived` / `restored` / `archived` / `cleared`）；被清除的命中按未命中记录（不带 `cache`），只带 `cacheRepair: "cleared"`。`/log` 页会显示缓存标记，`/config` 页提供上面六个配置项，`/info.behavior` 暴露 `replyCache`、`replyCacheUnarchiveOnHit`、`replyCacheRestoreMissingOnHit`、`replyCacheClearMissingOnHit`（最后一项只在父项关闭时才为 `true`）。
 
 ## 行为
 
@@ -242,7 +243,7 @@ Anthropic 形状：
 
 - 只接受回环请求，且刻意不返回 CORS 头：浏览器页面无法直接调用。
 - 不支持文件输入、多轮上下文、Anthropic 的 tool_use / tool_result 回放（`tool_result` 里的文本会被拼进提示词，工具调用本身不返回给客户端）；图片输入支持 png/jpeg/webp/gif，见“图片输入”。
-- 回复缓存命中不会再请求模型，但如果原对话已被归档或被删除，默认会取消归档；可选的重建子选项默认关闭。缓存键只覆盖提示词与图片字节，`model`、`temperature` 等不参与匹配。
+- 回复缓存命中不会再请求模型，但如果原对话已被归档或被删除，默认会取消归档；可选的重建子选项与同步清除子选项默认都关闭，开启同步清除后，对话已消失的命中会被当作未命中重新运行模型。缓存键只覆盖提示词与图片字节，`model`、`temperature` 等不参与匹配。
 - 每个模型请求都会新建一个对话（`ping` 探测除外）；频繁调用会在默认工作区留下较多会话，可自行归档。
 - 新建的对话在运行结束后仍保持为活动会话（和你在 GUI 里打开过的对话一样），因此高频长期调用会累积会话对象与内存；DSH 不会自动删除会话。
 - 实际模型、预设、工具都由 DSH 会话决定，客户端的 `model` 字段只回显、不路由（除非开了 `modelMode: exact`，那时只做目录校验）。

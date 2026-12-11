@@ -201,3 +201,37 @@ export function rememberReply(ctx, options, state, entry) {
     }
   })
 }
+
+/**
+ * Drop one cached answer.
+ *
+ * The in-memory index loses the entry at once, so an overlapping request cannot
+ * replay it again, and the JSONL file is rewritten so the deletion survives a
+ * restart. Dropping the only entry leaves an empty cache file. A cache failure
+ * never changes the HTTP answer.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {typeof DEFAULTS} options Resolved plugin config.
+ * @param {{replyCache?: Map<string, object>, cacheFile?: string, cacheBytes?: number, cacheQueue?: Promise<void>, cacheError?: string}} state Per-server state.
+ * @param {string} key Cache key to drop.
+ * @returns {boolean} whether an indexed entry was dropped.
+ */
+export function forgetReply(ctx, options, state, key) {
+  if (!options.replyCache) return false
+  const entries = state.replyCache
+  if (!(entries instanceof Map) || typeof key !== 'string' || key === '') return false
+  if (!entries.delete(key)) return false
+  const target = cacheTarget(options)
+  state.cacheQueue = (state.cacheQueue ?? Promise.resolve()).then(async () => {
+    await mkdir(dirname(target), { recursive: true })
+    state.cacheFile = target
+    await writeReplyCacheFile(target, entries)
+    state.cacheBytes = (await stat(target).catch(() => undefined))?.size ?? 0
+  }).catch((error) => {
+    state.cacheBytes = undefined
+    if (state.cacheError === undefined) {
+      state.cacheError = error instanceof Error ? error.message : String(error)
+      ctx.logger.warn(`localapi: reply cache is unavailable: ${state.cacheError}`)
+    }
+  })
+  return true
+}

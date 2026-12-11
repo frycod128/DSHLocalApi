@@ -23,7 +23,7 @@ import { logPage } from './pages/log.js'
  * Handle every HTTP request on the relay.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}, replyCache?: Map<string, object>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<void>>}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}, replyCache?: Map<string, object>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<boolean>>}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response.
  * @param {Record<string, unknown>} log Request log record this handler annotates.
@@ -108,6 +108,9 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
             : 'disabled',
           replyCacheUnarchiveOnHit: options.replyCache && options.cacheUnarchiveOnHit,
           replyCacheRestoreMissingOnHit: options.replyCache && options.cacheRestoreMissingOnHit,
+          // The clear sub-option only takes effect while its parent is off.
+          replyCacheClearMissingOnHit: options.replyCache && options.cacheClearMissingOnHit
+            && !options.cacheRestoreMissingOnHit,
         },
       })
       return

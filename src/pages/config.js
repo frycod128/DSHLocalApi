@@ -55,7 +55,8 @@ const CONFIG_BODY = `
         <div class="field"><label for="cachePath">缓存路径</label><input id="cachePath" name="cachePath" type="text" spellcheck="false" class="mono"__CACHE_DISABLED__><div class="hint">留空写入灰色字显示的实际缓存文件（默认 <code>~/.dsh/localapi/cache.jsonl</code>）；删除该文件即可清空缓存。</div></div>
         <div class="field number"><label for="cacheMaxEntries">缓存条数上限</label><input id="cacheMaxEntries" name="cacheMaxEntries" type="number" min="1" step="1"__CACHE_DISABLED__><div class="hint">超出后丢弃最久未命中的条目，默认 500。</div></div>
         <div class="field sub"><label for="cacheUnarchiveOnHit">命中时取消归档</label><select id="cacheUnarchiveOnHit" name="cacheUnarchiveOnHit"__CACHE_DISABLED__><option value="true">开启（命中时恢复为活跃对话）</option><option value="false">关闭</option></select><div class="hint">缓存命中的对话如果已被归档，命中时自动取消归档，让它重新出现在对话列表里。默认开启。</div></div>
-        <div class="field sub"><label for="cacheRestoreMissingOnHit">命中时恢复缺失对话</label><select id="cacheRestoreMissingOnHit" name="cacheRestoreMissingOnHit"__CACHE_DISABLED__><option value="true">开启（不存在时重建该对话）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法而无法识别到对话列表时，用缓存里的提示词与答复重建一个对话。默认关闭；开启后重建的状态跟随上面的「命中时取消归档」：开启则恢复为活跃对话，关闭则恢复为归档状态。</div></div>
+        <div class="field sub"><label for="cacheRestoreMissingOnHit">命中时恢复缺失对话</label><select id="cacheRestoreMissingOnHit" name="cacheRestoreMissingOnHit"__CACHE_DISABLED__><option value="true">开启（不存在时重建该对话）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法而无法识别到对话列表时，用缓存里的提示词与答复重建一个对话。默认关闭；开启后重建的状态跟随上面的「命中时取消归档」：开启则恢复为活跃对话，关闭则恢复为归档状态。关闭后，下面会出现「同步缓存清除」，决定是否直接删除失效的条目。</div></div>
+        <div class="suboptions nested" id="cacheClearMissingField"__CACHE_CLEAR_HIDDEN__><div class="field sub nested"><label for="cacheClearMissingOnHit">同步缓存清除</label><select id="cacheClearMissingOnHit" name="cacheClearMissingOnHit"__CACHE_CLEAR_DISABLED__><option value="true">开启（删除条目并重新请求模型）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法时，删除对应的缓存条目，并把这次请求按“没有缓存”处理：重新运行模型，新答复照常写回缓存。默认关闭；<b>仅在「命中时恢复缺失对话」关闭时显示并生效</b>，父项开启时由重建对话接管。存储读不出来时视为「未知」，不会删除条目。</div></div></div>
       </div>
       <div class="row" style="margin-top:16px">
         <button class="primary" id="save" type="submit">保存</button>
@@ -71,9 +72,9 @@ const data = window.__LOCALAPI_DATA__ || {};
 const config = data.config || {};
 const actual = data.actual || {};
 const $ = (id) => document.getElementById(id);
-const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes','replyCache','cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit'];
+const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes','replyCache','cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit','cacheClearMissingOnHit'];
 const NUMBERS = new Set(['port','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logMaxBytes','cacheMaxEntries']);
-const BOOLEANS = new Set(['logRequests','replyCache','cacheUnarchiveOnHit','cacheRestoreMissingOnHit']);
+const BOOLEANS = new Set(['logRequests','replyCache','cacheUnarchiveOnHit','cacheRestoreMissingOnHit','cacheClearMissingOnHit']);
 
 // Sub-option groups: the parent select decides whether the group (and the
 // settings inside it) is visible and editable.
@@ -81,12 +82,15 @@ const CONDITIONAL_GROUPS = [
   { group: 'apiKeyChildren', parent: 'apiKeyMode', show: 'exact', fields: ['apiKey'] },
   { group: 'approvalChildren', parent: 'sandboxMode', show: 'workspace-write', fields: ['approvalPolicy'] },
   { group: 'logChildren', parent: 'logRequests', show: 'true', fields: ['logPath', 'logMaxBytes'] },
-  { group: 'cacheChildren', parent: 'replyCache', show: 'true', fields: ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit'] },
+  { group: 'cacheChildren', parent: 'replyCache', show: 'true', fields: ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit', 'cacheClearMissingOnHit'] },
 ];
 
 // A setting inside an always-visible group can still depend on the parent.
+// The 'group' key names the sub-option group a field is nested in: that group
+// being closed keeps the field out of reach whatever its own parent says.
 const CONDITIONAL_FIELDS = [
   { field: 'agentPreset', container: 'agentPresetField', parent: 'modelMode', show: 'exact' },
+  { field: 'cacheClearMissingOnHit', container: 'cacheClearMissingField', parent: 'cacheRestoreMissingOnHit', show: 'false', group: 'cacheChildren' },
 ];
 
 // The text shown in gray for a field with no stored value: the value actually in
@@ -124,9 +128,11 @@ for (const field of FIELDS) {
 // Hidden groups keep the stored values of their fields: only visibility and
 // editability change, so toggling a parent never drops a saved setting.
 function syncConditionals() {
+  const groupsOpen = new Map();
   for (const rule of CONDITIONAL_GROUPS) {
     const parent = $(rule.parent);
     const visible = parent !== null && parent.value === rule.show;
+    groupsOpen.set(rule.group, visible);
     const group = $(rule.group);
     if (group) group.hidden = !visible;
     for (const field of rule.fields) {
@@ -136,7 +142,9 @@ function syncConditionals() {
   }
   for (const rule of CONDITIONAL_FIELDS) {
     const parent = $(rule.parent);
-    const visible = parent !== null && parent.value === rule.show;
+    // A nested field follows its own parent only while the group around it is open.
+    const grouped = rule.group === undefined || groupsOpen.get(rule.group) === true;
+    const visible = grouped && parent !== null && parent.value === rule.show;
     const container = $(rule.container);
     if (container) container.hidden = !visible;
     const node = $(rule.field);
@@ -145,7 +153,7 @@ function syncConditionals() {
 }
 
 syncConditionals();
-for (const parent of ['apiKeyMode', 'modelMode', 'sandboxMode', 'logRequests', 'replyCache']) {
+for (const parent of ['apiKeyMode', 'modelMode', 'sandboxMode', 'logRequests', 'replyCache', 'cacheRestoreMissingOnHit']) {
   $(parent).addEventListener('change', syncConditionals);
 }
 
@@ -304,6 +312,7 @@ export async function actualConfigValues(ctx, base, state) {
     cacheMaxEntries: base.cacheMaxEntries,
     cacheUnarchiveOnHit: base.cacheUnarchiveOnHit,
     cacheRestoreMissingOnHit: base.cacheRestoreMissingOnHit,
+    cacheClearMissingOnHit: base.cacheClearMissingOnHit,
   }
 }
 
@@ -328,7 +337,9 @@ export function defaultAgentPreset(ctx) {
  * `config` holds only the settings stored as overrides; `actual` holds the
  * value each unset field shows in gray (and each unset select shows selected).
  * The effective value therefore decides the initial visibility of a sub-option
- * group: an override wins over the actual default for its parent setting.
+ * group: an override wins over the actual default for its parent setting. A
+ * nested sub-option is only offered when every owner is open: its group and its
+ * own parent setting.
  * @param {object} data Page data (`config`, `actual`).
  * @returns {string} HTML document.
  */
@@ -339,11 +350,17 @@ export function renderConfigPage(data) {
   const visibility = (parent, show) => (String(valueOf(parent)) === show
     ? { hidden: '', disabled: '' }
     : { hidden: ' hidden', disabled: ' disabled' })
+  // Nested settings need every owning condition open, exactly like the script.
+  const together = (...states) => ({
+    hidden: states.some((state) => state.hidden !== '') ? ' hidden' : '',
+    disabled: states.some((state) => state.disabled !== '') ? ' disabled' : '',
+  })
   const apiKey = visibility('apiKeyMode', 'exact')
   const agentPreset = visibility('modelMode', 'exact')
   const approval = visibility('sandboxMode', 'workspace-write')
   const logs = visibility('logRequests', 'true')
   const cache = visibility('replyCache', 'true')
+  const cacheClear = together(cache, visibility('cacheRestoreMissingOnHit', 'false'))
   const body = CONFIG_BODY
     .replaceAll('__APIKEY_HIDDEN__', apiKey.hidden)
     .replaceAll('__APIKEY_DISABLED__', apiKey.disabled)
@@ -355,5 +372,7 @@ export function renderConfigPage(data) {
     .replaceAll('__LOGCHILDREN_DISABLED__', logs.disabled)
     .replaceAll('__CACHE_HIDDEN__', cache.hidden)
     .replaceAll('__CACHE_DISABLED__', cache.disabled)
+    .replaceAll('__CACHE_CLEAR_HIDDEN__', cacheClear.hidden)
+    .replaceAll('__CACHE_CLEAR_DISABLED__', cacheClear.disabled)
   return shell('本地 API 中转 · 配置', 'config', body, data, CONFIG_SCRIPT)
 }

@@ -514,12 +514,19 @@ test('the console pages and /info expose the cache settings', async (t) => {
   assert.ok(config.includes('id="cacheChildren"'))
   assert.ok(config.includes('id="cacheUnarchiveOnHit"'))
   assert.ok(config.includes('id="cacheRestoreMissingOnHit"'))
+  assert.ok(config.includes('id="cacheClearMissingField"'))
+  assert.ok(config.includes('id="cacheClearMissingOnHit"'))
   assert.ok(!config.includes('id="cacheChildren" hidden'), 'the sub-options show while the cache is on')
+  // The clear sub-option is the restore option's child, so it shows while that
+  // parent is off (the default).
+  assert.ok(!config.includes('id="cacheClearMissingField" hidden'))
+  assert.ok(!/id="cacheClearMissingOnHit"[^>]*disabled/.test(config))
 
   const info = await (await fetch(`http://127.0.0.1:${relay.port}/info`)).json()
   assert.equal(info.behavior.replyCache, cachePath)
   assert.equal(info.behavior.replyCacheUnarchiveOnHit, true)
   assert.equal(info.behavior.replyCacheRestoreMissingOnHit, false)
+  assert.equal(info.behavior.replyCacheClearMissingOnHit, false)
 })
 
 test('the cache sub-options are hidden and disabled while replyCache is off', async (t) => {
@@ -532,11 +539,30 @@ test('the cache sub-options are hidden and disabled while replyCache is off', as
   assert.match(config, /id="cacheMaxEntries"[^>]*disabled/)
   assert.match(config, /id="cacheUnarchiveOnHit"[^>]*disabled/)
   assert.match(config, /id="cacheRestoreMissingOnHit"[^>]*disabled/)
+  assert.match(config, /id="cacheClearMissingField" hidden/)
+  assert.match(config, /id="cacheClearMissingOnHit"[^>]*disabled/)
 
   const info = await (await fetch(`http://127.0.0.1:${relay.port}/info`)).json()
   assert.equal(info.behavior.replyCache, 'disabled')
   assert.equal(info.behavior.replyCacheUnarchiveOnHit, false)
   assert.equal(info.behavior.replyCacheRestoreMissingOnHit, false)
+  assert.equal(info.behavior.replyCacheClearMissingOnHit, false)
+})
+
+test('the clear sub-option closes with its parent restore', async (t) => {
+  const relay = await startRelay({ cacheRestoreMissingOnHit: true, cacheClearMissingOnHit: true })
+  t.after(() => relay.dispose())
+
+  const config = await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text()
+  assert.doesNotMatch(config, /id="cacheChildren" hidden/)
+  assert.match(config, /id="cacheClearMissingField" hidden/)
+  assert.match(config, /id="cacheClearMissingOnHit"[^>]*disabled/)
+
+  // The parent owns the branch, so a child value stored next to it is reported
+  // as not in force.
+  const info = await (await fetch(`http://127.0.0.1:${relay.port}/info`)).json()
+  assert.equal(info.behavior.replyCacheRestoreMissingOnHit, true)
+  assert.equal(info.behavior.replyCacheClearMissingOnHit, false)
 })
 
 test('a cache hit unarchives its conversation by default', async (t) => {
@@ -644,6 +670,84 @@ test('an unreadable store never rebuilds a conversation', async (t) => {
   assert.equal(hit.cache, 'hit')
   assert.equal(hit.body.choices[0].message.content, '答：存储读不出来')
   assert.equal(relay.createdCount(), 1)
+})
+
+test('cacheClearMissingOnHit drops a stale entry and answers as a miss', async (t) => {
+  const cachePath = join(home, 'cleared.jsonl')
+  const logPath = join(home, 'cleared-requests.jsonl')
+  const relay = await startRelay({ cachePath, logPath, logRequests: true, cacheClearMissingOnHit: true })
+  t.after(() => relay.dispose())
+
+  const first = await request(relay.port, '/v1/chat/completions', openAiBody('删掉后清缓存'))
+  assert.equal(first.cache, null)
+  assert.equal(typeof first.sessionId, 'string')
+  relay.removeSession(first.sessionId)
+
+  // The stale hit is answered as if the input had never been cached: the model
+  // runs again and the response carries the new conversation.
+  const second = await request(relay.port, '/v1/chat/completions', openAiBody('删掉后清缓存'))
+  assert.equal(second.cache, null, 'a dropped entry must not answer as a hit')
+  assert.notEqual(second.sessionId, first.sessionId)
+  assert.equal(second.body.choices[0].message.content, '答：删掉后清缓存')
+  assert.equal(relay.prompts.length, 2, 'the cleared hit must run the model again')
+  assert.equal(relay.createdCount(), 2)
+
+  // The fresh answer replaces the stale entry, so the next hit addresses it.
+  const third = await request(relay.port, '/v1/chat/completions', openAiBody('删掉后清缓存'))
+  assert.equal(third.cache, 'hit')
+  assert.equal(third.sessionId, second.sessionId)
+  assert.equal(relay.prompts.length, 2)
+
+  await sleep(200)
+  const stored = await readFile(cachePath, 'utf8')
+  assert.equal(stored.includes(first.sessionId), false, 'the stale entry is gone from the cache file')
+  assert.equal(stored.includes(second.sessionId), true)
+
+  const records = (await readFile(logPath, 'utf8'))
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line))
+    .filter((record) => record.route === 'openai:chat')
+  assert.equal(records[1].cache, undefined, 'the log must not call the dropped entry a hit')
+  assert.equal(records[1].cacheRepair, 'cleared')
+  assert.equal(records[1].status, 200)
+})
+
+test('cacheRestoreMissingOnHit wins over its clear sub-option', async (t) => {
+  const relay = await startRelay({ cacheRestoreMissingOnHit: true, cacheClearMissingOnHit: true })
+  t.after(() => relay.dispose())
+
+  const first = await request(relay.port, '/v1/chat/completions', openAiBody('父项优先'))
+  relay.removeSession(first.sessionId)
+
+  const hit = await request(relay.port, '/v1/chat/completions', openAiBody('父项优先'))
+  assert.equal(hit.cache, 'hit', 'rebuilding keeps the entry, so the hit still replays')
+  assert.equal(hit.body.choices[0].message.content, '答：父项优先')
+  assert.notEqual(hit.sessionId, first.sessionId)
+  assert.equal(relay.createdCount(), 2)
+  assert.equal(relay.prompts.length, 1, 'the rebuild must not run a model')
+
+  const again = await request(relay.port, '/v1/chat/completions', openAiBody('父项优先'))
+  assert.equal(again.cache, 'hit')
+  assert.equal(again.sessionId, hit.sessionId, 'the rebuilt id stays cached')
+  assert.equal(relay.createdCount(), 2)
+})
+
+test('an unreadable store never clears a cached entry', async (t) => {
+  const relay = await startRelay({ cacheClearMissingOnHit: true, __host: { statError: true } })
+  t.after(() => relay.dispose())
+
+  const first = await request(relay.port, '/v1/chat/completions', openAiBody('未知就不清了'))
+  relay.removeSession(first.sessionId)
+
+  const hit = await request(relay.port, '/v1/chat/completions', openAiBody('未知就不清了'))
+  assert.equal(hit.cache, 'hit', 'an unknown conversation must not drop the entry')
+  assert.equal(hit.body.choices[0].message.content, '答：未知就不清了')
+  assert.equal(relay.createdCount(), 1)
+
+  const again = await request(relay.port, '/v1/chat/completions', openAiBody('未知就不清了'))
+  assert.equal(again.cache, 'hit')
+  assert.equal(relay.prompts.length, 1)
 })
 
 test('the request log records what a cache hit repaired', async (t) => {
@@ -799,12 +903,14 @@ test('the config page renders unset fields as gray actual values and defaults re
   assert.equal(page.nodes.get('sandboxMode').value, 'workspace-write')
   assert.equal(page.nodes.get('replyCache').value, 'true')
   assert.equal(page.nodes.get('cacheRestoreMissingOnHit').value, 'false')
+  assert.equal(page.nodes.get('cacheClearMissingOnHit').value, 'false')
 
   // "恢复默认" clears the text fields and selects the actual options.
   page.listeners.get('defaults:click')()
   assert.equal(page.nodes.get('workspacePath').value, '')
   assert.equal(page.nodes.get('replyCache').value, 'true')
   assert.equal(page.nodes.get('cacheRestoreMissingOnHit').value, 'false')
+  assert.equal(page.nodes.get('cacheClearMissingOnHit').value, 'false')
 
   // Submitting sends typed values and select values; the server drops those
   // equal to the defaults, and clears the override the form no longer carries.
@@ -819,6 +925,7 @@ test('the config page renders unset fields as gray actual values and defaults re
     replyCache: true,
     cacheUnarchiveOnHit: true,
     cacheRestoreMissingOnHit: false,
+    cacheClearMissingOnHit: false,
     cacheMaxEntries: 7,
   })
 })
@@ -875,11 +982,11 @@ test('the config page toggles sub-option groups with the parent select', async (
   assert.equal(disabled('logPath'), false)
   assert.equal(disabled('logMaxBytes'), false)
 
-  // Cache path and limits join the existing two children under replyCache.
+  // Cache path and limits join the existing children under replyCache.
   assert.equal(hidden('cacheChildren'), false)
   change('replyCache', 'false')
   assert.equal(hidden('cacheChildren'), true)
-  for (const field of ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit']) {
+  for (const field of ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit', 'cacheClearMissingOnHit']) {
     assert.equal(disabled(field), true)
   }
   change('replyCache', 'true')
@@ -887,6 +994,23 @@ test('the config page toggles sub-option groups with the parent select', async (
   for (const field of ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit']) {
     assert.equal(disabled(field), false)
   }
+
+  // The nested clear sub-option needs both owners open: the cache group and its
+  // own parent. Closing either one hides it and disables the select.
+  assert.equal(hidden('cacheClearMissingField'), false)
+  assert.equal(disabled('cacheClearMissingOnHit'), false)
+  change('cacheRestoreMissingOnHit', 'true')
+  assert.equal(hidden('cacheClearMissingField'), true)
+  assert.equal(disabled('cacheClearMissingOnHit'), true)
+  change('cacheRestoreMissingOnHit', 'false')
+  assert.equal(hidden('cacheClearMissingField'), false)
+  assert.equal(disabled('cacheClearMissingOnHit'), false)
+  change('replyCache', 'false')
+  assert.equal(hidden('cacheClearMissingField'), true)
+  assert.equal(disabled('cacheClearMissingOnHit'), true)
+  change('replyCache', 'true')
+  assert.equal(hidden('cacheClearMissingField'), false)
+  assert.equal(disabled('cacheClearMissingOnHit'), false)
 })
 
 test('saving keeps only overrides and falls back to the default layer', async (t) => {
@@ -910,6 +1034,7 @@ test('saving keeps only overrides and falls back to the default layer', async (t
       replyCache: true,
       cacheUnarchiveOnHit: true,
       cacheRestoreMissingOnHit: false,
+      cacheClearMissingOnHit: true,
       cacheMaxEntries: 7,
     }),
   })
@@ -917,16 +1042,22 @@ test('saving keeps only overrides and falls back to the default layer', async (t
   assert.equal((await response.json()).redirect, null)
 
   await waitForCondition(() => listening() > before)
-  assert.deepEqual(await readStoreFile(), { cacheMaxEntries: 7 }, 'defaults and cleared fields are not persisted')
+  assert.deepEqual(
+    await readStoreFile(),
+    { cacheMaxEntries: 7, cacheClearMissingOnHit: true },
+    'defaults and cleared fields are not persisted',
+  )
 
   const page = pageData(await (await fetch(`http://127.0.0.1:${relay.port}/config`)).text())
-  assert.deepEqual(page.config, { cacheMaxEntries: 7 })
+  assert.deepEqual(page.config, { cacheMaxEntries: 7, cacheClearMissingOnHit: true })
+  assert.equal(page.actual.cacheClearMissingOnHit, false, 'the stored child is shown, not the default')
   assert.equal(page.actual.workspacePath, join(home, 'workspace'), 'the cleared field falls back to the Loader row')
 
   // The reload resolved against the Loader row: its log/cache behaviour survives.
   const info = await (await fetch(`http://127.0.0.1:${relay.port}/info`)).json()
   assert.equal(info.behavior.requestLog, 'disabled')
   assert.equal(info.behavior.replyCache, join(home, 'cache.jsonl'))
+  assert.equal(info.behavior.replyCacheClearMissingOnHit, true)
 })
 
 after(async () => {

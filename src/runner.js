@@ -18,9 +18,11 @@ import { repairCachedConversation } from './features/cache-repair.js'
  * The key covers exactly what reaches the model: the composed prompt text and
  * the ordered image bytes. Cache hits create no conversation, consume no
  * concurrency slot, and report the conversation that first produced the answer.
+ * A hit whose conversation disappeared is repaired by the cache sub-options; if
+ * the clear sub-option drops that entry, this request runs as a cache miss.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, replyCache?: Map<string, object>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<void>>}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, replyCache?: Map<string, object>, cacheQueue?: Promise<void>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<boolean>>}} state Per-server state.
  * @param {Record<string, unknown>} log Request-log record, annotated with the cache outcome.
  * @param {http.ServerResponse} res Response, used only for the 429 hint.
  * @param {string} prompt Prompt text.
@@ -44,10 +46,14 @@ export async function answerOnce(ctx, options, state, log, res, prompt, images, 
       entries.set(key, stored)
       log.cache = 'hit'
       // A stored answer can outlive its conversation: the conversation may be
-      // archived, deleted, or otherwise absent from the list. The two cache
+      // archived, deleted, or otherwise absent from the list. The cache
       // sub-options decide which of those states a hit repairs first.
-      await repairCachedConversation(ctx, options, state, stored, prompt, log)
-      return { reply: stored, cache: 'hit' }
+      if (!(await repairCachedConversation(ctx, options, state, stored, prompt, log))) {
+        return { reply: stored, cache: 'hit' }
+      }
+      // The clear sub-option dropped a stale entry: this request is answered as
+      // if it had never been cached, and its fresh answer is remembered below.
+      delete log.cache
     }
     const inflight = state.pending?.get(key)
     if (inflight !== undefined) {

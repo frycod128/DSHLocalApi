@@ -98,6 +98,15 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
 .field.number input { max-width: 220px; }
 .suboptions { margin: 0 0 4px 4px; padding-left: 14px; border-left: 2px solid var(--line); }
 .suboptions .field { padding: 10px 0; }
+/* A nested sub-option sits one level deeper than its group: the second rail, the
+   branch tick and the narrower label column put its control under the control of
+   the row that owns it, so it reads as that row's child, not one more sibling. */
+.suboptions .suboptions { margin: 0 0 2px 4px; }
+.suboptions .field.nested { grid-template-columns: 148px 1fr; padding-top: 6px; position: relative; }
+.suboptions .field.nested::before {
+  content: ''; position: absolute; left: -16px; top: 22px; width: 16px; height: 1px;
+  background: var(--line);
+}
 .suboptions .field[hidden] + .field { border-top: none; padding-top: 0; }
 .suboptions .note { margin: 0; padding: 2px 0 8px; }
 .suboptions[hidden], .field[hidden] { display: none; }
@@ -132,6 +141,7 @@ footer a { color: inherit; }
 @media (max-width: 560px) {
   .field { grid-template-columns: 1fr; }
   .field .hint { grid-column: 1; }
+  .suboptions .field.nested { grid-template-columns: 1fr; }
   .kv { grid-template-columns: 1fr; gap: 2px; }
   .kv dd { margin-bottom: 8px; }
 }
