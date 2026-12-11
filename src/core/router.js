@@ -29,6 +29,8 @@ export const CONSOLE_PAGES = {
   info: '/info',
   _test: '/_test',
   _config: '/_config',
+  _cache: '/_cache',
+  _log: '/_log',
   'icon.svg': '/icon.svg',
 }
 

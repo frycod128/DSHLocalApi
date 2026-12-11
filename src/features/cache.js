@@ -4,9 +4,11 @@
  */
 
 import { createHash } from 'node:crypto'
-import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve as resolvePath } from 'node:path'
+import { RelayError } from '../core/errors.js'
+import { readBody, sameOrigin, sendJson } from '../core/http.js'
 
 /** Reply-cache record format; a mismatch drops entries instead of misreading them. */
 export const CACHE_VERSION = 1
@@ -234,4 +236,64 @@ export function forgetReply(ctx, options, state, key) {
     }
   })
   return true
+}
+
+/**
+ * Drop every cached answer: empty the in-memory index and delete the JSONL file.
+ *
+ * The index is emptied at once, so a request overlapping the clear cannot replay
+ * an answer that is being removed. The file is deleted behind the append queue,
+ * so a write queued before the clear cannot recreate it; an answer that finishes
+ * after the clear is appended to a fresh file as usual. The path is always the
+ * one in force, never one supplied by the caller.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {typeof DEFAULTS} options Resolved plugin config.
+ * @param {{replyCache?: Map<string, object>, cacheFile?: string, cacheBytes?: number, cacheQueue?: Promise<void>, cacheError?: string}} state Per-server state.
+ * @returns {Promise<{path: string, dropped: number, removed: boolean}>} cleared file, entries dropped from the index, and whether the file existed.
+ */
+export async function clearReplyCache(ctx, options, state) {
+  const entries = state.replyCache instanceof Map ? state.replyCache : (state.replyCache = new Map())
+  const dropped = entries.size
+  entries.clear()
+  const target = cacheTarget(options)
+  const cleared = (state.cacheQueue ?? Promise.resolve()).then(async () => {
+    const existed = (await stat(target).catch(() => undefined)) !== undefined
+    await rm(target, { force: true })
+    state.cacheFile = target
+    state.cacheBytes = 0
+    state.cacheError = undefined
+    return { path: target, dropped, removed: existed }
+  })
+  // The queue must settle even when the clear fails, so a later append still runs.
+  state.cacheQueue = cleared.then(() => undefined, () => undefined)
+  try {
+    return await cleared
+  } catch (error) {
+    state.cacheBytes = undefined
+    state.cacheError = error instanceof Error ? error.message : String(error)
+    ctx.logger.warn(`localapi: reply cache could not be cleared: ${state.cacheError}`)
+    throw new RelayError(500, `缓存文件清空失败：${state.cacheError}`, 'cache_clear_failed')
+  }
+}
+
+/**
+ * Answer `POST /_cache`: the config page's "清空缓存" button.
+ *
+ * This endpoint takes no parameters, so it can only ever delete the cache file
+ * the running config points at. It is a state-changing console request, so it
+ * requires a same-origin caller like the other console writes.
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
+ * @param {typeof DEFAULTS} options Resolved plugin config.
+ * @param {object} state Per-server state.
+ * @param {import('node:http').IncomingMessage} req Request.
+ * @param {import('node:http').ServerResponse} res Response.
+ * @returns {Promise<void>} settlement after the answer.
+ */
+export async function clearCacheRequest(ctx, options, state, req, res) {
+  if (!sameOrigin(req)) throw new RelayError(403, 'cross-origin cache clear rejected', 'forbidden')
+  // The body is unused; draining it keeps the connection usable for the page.
+  await readBody(req, 16 * 1024)
+  const cleared = await clearReplyCache(ctx, options, state)
+  ctx.logger.info(`localapi: cleared the reply cache at ${cleared.path} (${cleared.dropped} entries)`)
+  sendJson(res, 200, { ok: true, ...cleared })
 }

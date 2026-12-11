@@ -11,8 +11,8 @@
 - 只监听 `127.0.0.1`，只接受本机回环请求
 - 每个模型请求 = 一个新对话（`ping` 探测除外）；服务本身不保存多轮状态
 - 浏览器控制台：`http://127.0.0.1:8790/` 是连接测试页，`http://127.0.0.1:8790/log` 是请求日志页，`http://127.0.0.1:8790/config` 是配置页（改端口后自动跳转到新地址）
-- 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转，可用 `/log` 在线查询
-- 回复缓存：默认开启，提示词与图片内容完全一致时直接回放历史答复；默认写入 `~/.dsh/localapi/cache.jsonl`，按 LRU 淘汰
+- 请求日志：默认写入 `~/.dsh/localapi/requests.jsonl`，按大小轮转，可用 `/log` 在线查询；配置页的「清空日志」可删除当前日志与 `.1` 轮转文件
+- 回复缓存：默认开启，提示词与图片内容完全一致时直接回放历史答复；默认写入 `~/.dsh/localapi/cache.jsonl`，按 LRU 淘汰；配置页的「清空缓存」可立即删除缓存文件
 
 ## 启用
 
@@ -34,7 +34,7 @@
 
 `/config` 页面只把与默认值不同的项填进表单：**没有填写的输入框是空白的，灰色占位文字就是实际生效的取值**（`workspacePath`、`agentPreset`、`modelName`、`logPath`、`cachePath` 由 DSH 在运行时解析成实际的路径、预设 id、模型 id 与文件路径）；**没有单独设置过的下拉框显示实际生效的选项**。保存时留空的输入框和保持默认项的下拉框不会写入 `config.json`，因此清空某项、再保存，就会回到 Loader 行或内置默认值。点「恢复默认」会把输入框清空、下拉框选回实际生效的选项，保存后生效。如果只想给一次性初始值，也可以写 Loader 行的 `config`（例如 bundle 的 `cordis.patch.yml`）；它不会被浏览器保存覆盖写回。
 
-相关设置折叠为子选项，仅在父项处于对应状态时显示：`apiKey` 归在 `apiKeyMode` 下（仅 `exact`）；`agentPreset` 与 `modelName` 归在 `modelMode` 下（`agentPreset` 仅 `exact`，`modelName` 始终显示）；`approvalPolicy` 归在 `sandboxMode` 下（仅 `workspace-write`）；`logPath`、`logMaxBytes` 归在 `logRequests` 下（仅开启）；`cachePath`、`cacheMaxEntries`、`cacheUnarchiveOnHit`、`cacheRestoreMissingOnHit` 归在 `replyCache` 下（仅开启）；`cacheClearMissingOnHit` 又归在 `cacheRestoreMissingOnHit` 下（仅该项关闭时显示，同时随 `replyCache` 关闭一并折叠）。隐藏时字段保留已保存的值，不会被清空；切换父项与点「恢复默认」都会同步子选项组的显示与可用状态。
+相关设置折叠为子选项，仅在父项处于对应状态时显示：`apiKey` 归在 `apiKeyMode` 下（仅 `exact`）；`agentPreset` 与 `modelName` 归在 `modelMode` 下（`agentPreset` 仅 `exact`，`modelName` 始终显示）；`approvalPolicy` 归在 `sandboxMode` 下（仅 `workspace-write`）；`logPath`、`logMaxBytes` 归在 `logRequests` 下（仅开启）；`cachePath`、`cacheMaxEntries`、`cacheUnarchiveOnHit`、`cacheRestoreMissingOnHit` 归在 `replyCache` 下（仅开启）；`cacheClearMissingOnHit` 又归在 `cacheRestoreMissingOnHit` 下（仅该项关闭时显示，同时随 `replyCache` 关闭一并折叠）。隐藏时字段保留已保存的值，不会被清空；切换父项与点「恢复默认」都会同步子选项组的显示与可用状态。「缓存条数上限」与「日志上限（字节）」右侧各有一个不属于表单字段的按钮：按下后立刻删除当前生效的缓存文件并清空已载入的索引（`POST /_cache`），或删除当前日志文件与 `.1` 轮转文件（`POST /_log`，清空请求本身不记入日志）；两者都不会修改表单里未保存的修改。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
@@ -74,9 +74,11 @@
 | `GET /log`（或 `/logs`） | 浏览器控制台：请求日志查询；`?format=json` 返回视图模型 |
 | `GET /config` | 浏览器控制台：配置页（只回填覆盖项，留空显示实际生效值） |
 | `POST /_config` | 保存配置：写插件自有存储并就地重绑监听（要求同源请求） |
+| `POST /_cache` | 清空回复缓存：删除生效的缓存文件并清空内存索引（要求同源请求） |
+| `POST /_log` | 清空请求日志：删除当前日志文件与 `.1` 轮转文件（要求同源请求） |
 | `GET /info` | 发现文档 JSON：地址、端点、当前行为（含 `apiKeyMode` / `modelMode` / 回复缓存）与配置存储 |
 
-浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）与 `POST /_config`（保存配置）另外要求同源请求，因此第三方页面无法驱动。其余 API 接口按 `apiKeyMode` 校验凭据。
+浏览器控制台只接受回环请求、不需要 API key；写接口 `POST /_test`（连接测试）、`POST /_config`（保存配置）、`POST /_cache`（清空缓存）与 `POST /_log`（清空日志）另外要求同源请求，因此第三方页面无法驱动。其余 API 接口按 `apiKeyMode` 校验凭据。
 
 ### 路径匹配
 
@@ -96,7 +98,7 @@
 /deepseekharness/proxy/anthropic/v1/messages
 ```
 
-控制台页面只在路由空间根部匹配：`/`、`/log`（`/logs`）、`/config`、`/info`、`/_test`、`/_config`、`/icon.svg`（带 `basePath` 前缀也可以），前面多出的路径段不会被当作控制台页面。不认识的路径返回 404，并在错误信息里给出可用的路由。
+控制台页面只在路由空间根部匹配：`/`、`/log`（`/logs`）、`/config`、`/info`、`/_test`、`/_config`、`/_cache`、`/_log`、`/icon.svg`（带 `basePath` 前缀也可以），前面多出的路径段不会被当作控制台页面。不认识的路径返回 404，并在错误信息里给出可用的路由。
 
 ### curl
 
@@ -194,6 +196,7 @@ Anthropic 形状：
 - 不记录中间过程：DSH 会话里的工具调用、文件读写、思考过程都不进日志。
 - 失败请求同样有记录，并带 `"error":{"code":…,"message":…}` 与真实 `status`。
 - 写日志失败只记一条 `warn`，不会影响 HTTP 应答。
+- **清空日志**：配置页「日志上限（字节）」右侧的「清空日志」按钮（等价于 `POST /_log`）删除当前日志文件和 `.1` 轮转文件，返回每个被删文件与其字节数；日志本来就不存在也算成功。清空操作本身不记入日志，因此文件会一直保持为空，直到下一个真实请求重新写入。删除的是当前生效的 `logPath`，请求体里的路径不会作为删除目标；删除按写入队列排序，已排队的记录会被一并删除。
 
 ### 在线查询
 
@@ -217,9 +220,10 @@ Anthropic 形状：
 - **并发合并**：相同输入在第一个请求还没结束时再次到达，会共用同一次运行，响应头带 `x-dsh-cache: shared`，不会重复请求模型。
 - **只缓存正常结束**：只有 `finish_reason: stop` 的答复会写入；截断（`length`）、超时、错误以及需要人工输入的回合不缓存，日志里记 `cache: "skipped"`。
 - **持久化与淘汰**：每次成功答复追加一行 JSONL；重启后重新载入。超过 `cacheMaxEntries`（默认 500）时丢弃最久未命中的条目并重写文件。
+- **清空缓存**：配置页「缓存条数上限」右侧的「清空缓存」按钮（等价于 `POST /_cache`）立即清空内存索引并删除缓存文件，文件本来就不存在也算成功；之后的相同输入重新运行模型。删除的是当前生效的 `cachePath`，请求体里的路径不会作为删除目标；缓存写入与清空按队列排序，已排队的写入不会在清空后把文件重新建出来。
 - **命中修复**：`cacheUnarchiveOnHit`（默认开启）在命中时若原对话已归档会自动取消归档；`cacheRestoreMissingOnHit`（默认关闭）在确认原对话已消失时，用缓存里的提示词与答复重建一个新对话，并把新 id 写回缓存。它的子选项 `cacheClearMissingOnHit`（默认关闭，仅在父项关闭时生效）走另一条路：删除这条失效缓存，并把当前请求当作未命中——重新运行模型，新答复照常写回缓存。两个分支互斥，父项开启时由重建接管；存储读不出来时视为“未知”，既不重建也不删除。
 - **并发额度**：缓存命中与合并的请求都不占用 `maxConcurrentRuns` 名额。
-- **日志与页面**：请求日志记录 `cache`（`hit` / `shared` / `skipped`）、`cacheKey`（前 16 位）与 `cacheRepair`（`unarchived` / `restored` / `archived` / `cleared`）；被清除的命中按未命中记录（不带 `cache`），只带 `cacheRepair: "cleared"`。`/log` 页会显示缓存标记，`/config` 页提供上面六个配置项，`/info.behavior` 暴露 `replyCache`、`replyCacheUnarchiveOnHit`、`replyCacheRestoreMissingOnHit`、`replyCacheClearMissingOnHit`（最后一项只在父项关闭时才为 `true`）。
+- **日志与页面**：请求日志记录 `cache`（`hit` / `shared` / `skipped`）、`cacheKey`（前 16 位）与 `cacheRepair`（`unarchived` / `restored` / `archived` / `cleared`）；被清除的命中按未命中记录（不带 `cache`），只带 `cacheRepair: "cleared"`。`/log` 页会显示缓存标记，`/config` 页提供上面六个配置项和「清空缓存」按钮，`/info.behavior` 暴露 `replyCache`、`replyCacheUnarchiveOnHit`、`replyCacheRestoreMissingOnHit`、`replyCacheClearMissingOnHit`（最后一项只在父项关闭时才为 `true`），`/info.endpoints.cacheClear` 给出清空端点。
 
 ## 行为
 
@@ -235,7 +239,7 @@ Anthropic 形状：
 - **结果**：返回最后一条助手消息的文本；回合以 `max-tokens` 结束时 OpenAI `finish_reason` 为 `length`、Anthropic `stop_reason` 为 `max_tokens`，否则为 `stop` / `end_turn`。响应头 `X-DSH-Session-Id` 给出对应会话 id（`ping` 快速应答没有该头）。
 - **用量**：`usage` 是这一轮所有模型步的合计，OpenAI `prompt_tokens` 含模型侧前缀缓存命中并在 `prompt_tokens_details.cached_tokens` 中单列；Anthropic 换算为 `input_tokens` / `output_tokens`，模型侧缓存命中另列 `cache_read_input_tokens`。
 - **配置**：配置页只回填覆盖项，留空的输入框与保持默认项的下拉框不写入存储，保存后回落到 Loader 行或内置默认值；保存只写插件自有文件并就地重绑监听，DSH 的 profile 配置保持不变。
-- **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示。
+- **日志**：每个请求写一行 JSONL，含请求与答复的有限字节；记录的 `route` / `dialect` 区分 `openai:*`、`anthropic:*` 与 `console:*`；日志故障不影响接口答复。`/log` 页默认只显示 API 请求，`scope=all` 连服务器自身请求一起显示；配置页的「清空日志」删除当前日志与 `.1` 轮转文件。
 - **回复缓存**：默认开启，相同模型输入直接回放历史答复，不新建对话、不占用并发数；命中时响应带 `x-dsh-cache: hit`，与正在运行的相同请求合并时带 `shared`。缓存只记录正常结束（`finish_reason: stop`）的答复；截断、超时、错误与需要人工输入的回合不缓存。请求日志记录 `cache` / `cacheKey` / `cacheRepair`。
 - **错误**：模型报错 → 502；超时 → 504；运行中请求人工输入/审批 → 409（同时取消该回合，对话仍保留）；密钥缺失/错误 → 401；`modelMode: exact` 下目录外的模型名 → 400（消息列出可用 id）；并发超限 → 429；未知路径 → 404（消息列出可用路由）。
 
