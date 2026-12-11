@@ -189,6 +189,7 @@ export async function testPage(ctx, options, state) {
       ? `已开启 · ${options.cachePath === '' ? '~/.dsh/localapi/cache.jsonl' : options.cachePath}`
         + ` · 命中时取消归档 ${options.cacheUnarchiveOnHit ? '开' : '关'}`
         + ` · 命中时恢复缺失对话 ${options.cacheRestoreMissingOnHit ? '开' : '关'}`
+        + (options.cacheRestoreMissingOnHit ? '' : ` · 同步缓存清除 ${options.cacheClearMissingOnHit ? '开' : '关'}`)
       : '已关闭（replyCache: false）',
     testPrompt: '只回复两个字符：ok',
   })

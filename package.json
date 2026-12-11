@@ -1,6 +1,6 @@
 {
   "name": "@local/localapi",
-  "version": "26.12.4",
+  "version": "26.12.6",
   "private": true,
   "description": "Loopback OpenAI- and Anthropic-compatible relay that runs one DeepSeek Harness conversation per request in the default workspace, with a browser console and a request log.",
   "license": "MIT",

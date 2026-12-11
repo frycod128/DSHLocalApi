@@ -11,8 +11,9 @@ import { API_OPERATIONS, isLoopback, resolveTarget } from './core/router.js'
 import { PLUGIN_NAME, PLUGIN_VERSION } from './core/version.js'
 import { anthropicErrorBody, anthropicMessages, countTokens } from './features/anthropic.js'
 import { authorizeRequest } from './features/auth.js'
+import { clearCacheRequest } from './features/cache.js'
 import { saveConfig, storePath } from './features/config.js'
-import { LOG_BODY_LIMIT, capturedBody, logTarget, recordRequest } from './features/log.js'
+import { LOG_BODY_LIMIT, capturedBody, clearLogRequest, logTarget, recordRequest } from './features/log.js'
 import { chatCompletions } from './features/openai.js'
 import { configPage } from './pages/config.js'
 import { runTest, testPage } from './pages/console.js'
@@ -23,7 +24,7 @@ import { logPage } from './pages/log.js'
  * Handle every HTTP request on the relay.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host context.
  * @param {typeof DEFAULTS} options Resolved plugin config.
- * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}, replyCache?: Map<string, object>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<void>>}} state Per-server state.
+ * @param {{workspaceId?: string, running: number, port?: number, baseOptions: typeof DEFAULTS, modelsCache?: {at: number, ids: string[]}, replyCache?: Map<string, object>, pending?: Map<string, Promise<object>>, cacheRepairs?: Map<string, Promise<boolean>>}} state Per-server state.
  * @param {http.IncomingMessage} req Request.
  * @param {http.ServerResponse} res Response.
  * @param {Record<string, unknown>} log Request log record this handler annotates.
@@ -91,6 +92,8 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
           health: `${options.basePath}/health`,
           console: '/',
           config: '/config',
+          cacheClear: '/_cache',
+          logClear: '/_log',
           icon: '/icon.svg',
         },
         behavior: {
@@ -108,6 +111,9 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
             : 'disabled',
           replyCacheUnarchiveOnHit: options.replyCache && options.cacheUnarchiveOnHit,
           replyCacheRestoreMissingOnHit: options.replyCache && options.cacheRestoreMissingOnHit,
+          // The clear sub-option only takes effect while its parent is off.
+          replyCacheClearMissingOnHit: options.replyCache && options.cacheClearMissingOnHit
+            && !options.cacheRestoreMissingOnHit,
         },
       })
       return
@@ -118,6 +124,17 @@ export async function handleRequest(ctx, options, state, req, res, log, reload) 
     }
     if (req.method === 'POST' && target.page === '/_config') {
       await saveConfig(ctx, options, state, req, res, reload)
+      return
+    }
+    if (req.method === 'POST' && target.page === '/_cache') {
+      await clearCacheRequest(ctx, options, state, req, res)
+      return
+    }
+    if (req.method === 'POST' && target.page === '/_log') {
+      // The clear request itself must not be recorded: it would recreate the
+      // log file it just deleted.
+      log.skip = true
+      await clearLogRequest(ctx, options, state, req, res)
       return
     }
     throw new RelayError(404, `no route for ${req.method} ${url.pathname}`, 'not_found')

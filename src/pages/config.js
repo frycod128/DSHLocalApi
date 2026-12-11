@@ -7,8 +7,10 @@
  * choice live in sub-option groups: the markup carries placeholder tokens that
  * `renderConfigPage` replaces with the effective parent state, so the first
  * paint already matches the inline script. The page saves through `POST
- * /_config`. The plugin-owned store is the only file written: the DSH profile's
- * `cordis.patch.yml` is never touched.
+ * /_config`, and its "清空缓存" and "清空日志" buttons drop cached replies and the
+ * request log through `POST /_cache` and `POST /_log`. The plugin-owned store is
+ * the only file written by a save: the DSH profile's `cordis.patch.yml` is never
+ * touched.
  */
 
 import { resolve as resolvePath } from 'node:path'
@@ -47,15 +49,16 @@ const CONFIG_BODY = `
       <div class="field"><label for="logRequests">请求日志</label><select id="logRequests" name="logRequests"><option value="true">开启（每个请求一行 JSON）</option><option value="false">关闭</option></select><div class="hint">记录请求体与答复体（每侧最多 32 KiB），成功与失败都写一行；不记录会话中间过程。</div></div>
       <div class="suboptions" id="logChildren"__LOGCHILDREN_HIDDEN__>
         <div class="field"><label for="logPath">日志路径</label><input id="logPath" name="logPath" type="text" spellcheck="false" class="mono"__LOGCHILDREN_DISABLED__><div class="hint">留空写入灰色字显示的实际日志文件（默认 <code>~/.dsh/localapi/requests.jsonl</code>）；超过大小后轮转为 <code>.1</code>。</div></div>
-        <div class="field number"><label for="logMaxBytes">日志上限（字节）</label><input id="logMaxBytes" name="logMaxBytes" type="number" min="4096" step="4096"__LOGCHILDREN_DISABLED__><div class="hint">超过后把当前文件改名为 <code>.1</code> 并重新开始，最小 4096，默认 8388608。</div></div>
+        <div class="field number"><label for="logMaxBytes">日志上限（字节）</label><div class="control"><input id="logMaxBytes" name="logMaxBytes" type="number" min="4096" step="4096"__LOGCHILDREN_DISABLED__><button id="clearLog" type="button" class="danger"__LOGCHILDREN_DISABLED__>清空日志</button></div><div class="hint">超过后把当前文件改名为 <code>.1</code> 并重新开始，最小 4096，默认 8388608。「清空日志」会删除当前日志文件与 <code>.1</code> 轮转文件，清空操作本身不记入日志。<span class="msg" id="logMsg" role="status"></span></div></div>
       </div>
       <div class="field"><label for="replyCache">回复缓存</label><select id="replyCache" name="replyCache"><option value="true">开启（相同输入直接回放）</option><option value="false">关闭</option></select><div class="hint">输入完全一致时直接返回历史答复，不再请求模型；匹配依据是拼接后的提示词与图片内容（不含 model 等字段）。</div></div>
       <div class="suboptions" id="cacheChildren"__CACHE_HIDDEN__>
         <p class="note">「回复缓存」的子选项：仅在回复缓存开启时可见可选；关闭回复缓存时它们不生效。</p>
-        <div class="field"><label for="cachePath">缓存路径</label><input id="cachePath" name="cachePath" type="text" spellcheck="false" class="mono"__CACHE_DISABLED__><div class="hint">留空写入灰色字显示的实际缓存文件（默认 <code>~/.dsh/localapi/cache.jsonl</code>）；删除该文件即可清空缓存。</div></div>
-        <div class="field number"><label for="cacheMaxEntries">缓存条数上限</label><input id="cacheMaxEntries" name="cacheMaxEntries" type="number" min="1" step="1"__CACHE_DISABLED__><div class="hint">超出后丢弃最久未命中的条目，默认 500。</div></div>
+        <div class="field"><label for="cachePath">缓存路径</label><input id="cachePath" name="cachePath" type="text" spellcheck="false" class="mono"__CACHE_DISABLED__><div class="hint">留空写入灰色字显示的实际缓存文件（默认 <code>~/.dsh/localapi/cache.jsonl</code>）；也可以直接删除该文件清空缓存。</div></div>
+        <div class="field number"><label for="cacheMaxEntries">缓存条数上限</label><div class="control"><input id="cacheMaxEntries" name="cacheMaxEntries" type="number" min="1" step="1"__CACHE_DISABLED__><button id="clearCache" type="button" class="danger"__CACHE_DISABLED__>清空缓存</button></div><div class="hint">超出后丢弃最久未命中的条目，默认 500。「清空缓存」会删除当前生效的缓存文件并清空内存索引，之后的相同输入重新请求模型。<span class="msg" id="cacheMsg" role="status"></span></div></div>
         <div class="field sub"><label for="cacheUnarchiveOnHit">命中时取消归档</label><select id="cacheUnarchiveOnHit" name="cacheUnarchiveOnHit"__CACHE_DISABLED__><option value="true">开启（命中时恢复为活跃对话）</option><option value="false">关闭</option></select><div class="hint">缓存命中的对话如果已被归档，命中时自动取消归档，让它重新出现在对话列表里。默认开启。</div></div>
-        <div class="field sub"><label for="cacheRestoreMissingOnHit">命中时恢复缺失对话</label><select id="cacheRestoreMissingOnHit" name="cacheRestoreMissingOnHit"__CACHE_DISABLED__><option value="true">开启（不存在时重建该对话）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法而无法识别到对话列表时，用缓存里的提示词与答复重建一个对话。默认关闭；开启后重建的状态跟随上面的「命中时取消归档」：开启则恢复为活跃对话，关闭则恢复为归档状态。</div></div>
+        <div class="field sub"><label for="cacheRestoreMissingOnHit">命中时恢复缺失对话</label><select id="cacheRestoreMissingOnHit" name="cacheRestoreMissingOnHit"__CACHE_DISABLED__><option value="true">开启（不存在时重建该对话）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法而无法识别到对话列表时，用缓存里的提示词与答复重建一个对话。默认关闭；开启后重建的状态跟随上面的「命中时取消归档」：开启则恢复为活跃对话，关闭则恢复为归档状态。关闭后，下面会出现「同步缓存清除」，决定是否直接删除失效的条目。</div></div>
+        <div class="suboptions nested" id="cacheClearMissingField"__CACHE_CLEAR_HIDDEN__><div class="field sub nested"><label for="cacheClearMissingOnHit">同步缓存清除</label><select id="cacheClearMissingOnHit" name="cacheClearMissingOnHit"__CACHE_CLEAR_DISABLED__><option value="true">开启（删除条目并重新请求模型）</option><option value="false">关闭</option></select><div class="hint">命中缓存的对话已被删除、不存在或不合法时，删除对应的缓存条目，并把这次请求按“没有缓存”处理：重新运行模型，新答复照常写回缓存。默认关闭；<b>仅在「命中时恢复缺失对话」关闭时显示并生效</b>，父项开启时由重建对话接管。存储读不出来时视为「未知」，不会删除条目。</div></div></div>
       </div>
       <div class="row" style="margin-top:16px">
         <button class="primary" id="save" type="submit">保存</button>
@@ -71,22 +74,25 @@ const data = window.__LOCALAPI_DATA__ || {};
 const config = data.config || {};
 const actual = data.actual || {};
 const $ = (id) => document.getElementById(id);
-const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes','replyCache','cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit'];
+const FIELDS = ['port','basePath','apiKey','apiKeyMode','modelMode','workspacePath','agentPreset','modelName','sandboxMode','approvalPolicy','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logRequests','logPath','logMaxBytes','replyCache','cachePath','cacheMaxEntries','cacheUnarchiveOnHit','cacheRestoreMissingOnHit','cacheClearMissingOnHit'];
 const NUMBERS = new Set(['port','requestTimeoutMs','maxBodyBytes','maxConcurrentRuns','logMaxBytes','cacheMaxEntries']);
-const BOOLEANS = new Set(['logRequests','replyCache','cacheUnarchiveOnHit','cacheRestoreMissingOnHit']);
+const BOOLEANS = new Set(['logRequests','replyCache','cacheUnarchiveOnHit','cacheRestoreMissingOnHit','cacheClearMissingOnHit']);
 
 // Sub-option groups: the parent select decides whether the group (and the
 // settings inside it) is visible and editable.
 const CONDITIONAL_GROUPS = [
   { group: 'apiKeyChildren', parent: 'apiKeyMode', show: 'exact', fields: ['apiKey'] },
   { group: 'approvalChildren', parent: 'sandboxMode', show: 'workspace-write', fields: ['approvalPolicy'] },
-  { group: 'logChildren', parent: 'logRequests', show: 'true', fields: ['logPath', 'logMaxBytes'] },
-  { group: 'cacheChildren', parent: 'replyCache', show: 'true', fields: ['cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit'] },
+  { group: 'logChildren', parent: 'logRequests', show: 'true', fields: ['logPath', 'logMaxBytes', 'clearLog'] },
+  { group: 'cacheChildren', parent: 'replyCache', show: 'true', fields: ['cachePath', 'cacheMaxEntries', 'clearCache', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit', 'cacheClearMissingOnHit'] },
 ];
 
 // A setting inside an always-visible group can still depend on the parent.
+// The 'group' key names the sub-option group a field is nested in: that group
+// being closed keeps the field out of reach whatever its own parent says.
 const CONDITIONAL_FIELDS = [
   { field: 'agentPreset', container: 'agentPresetField', parent: 'modelMode', show: 'exact' },
+  { field: 'cacheClearMissingOnHit', container: 'cacheClearMissingField', parent: 'cacheRestoreMissingOnHit', show: 'false', group: 'cacheChildren' },
 ];
 
 // The text shown in gray for a field with no stored value: the value actually in
@@ -124,9 +130,11 @@ for (const field of FIELDS) {
 // Hidden groups keep the stored values of their fields: only visibility and
 // editability change, so toggling a parent never drops a saved setting.
 function syncConditionals() {
+  const groupsOpen = new Map();
   for (const rule of CONDITIONAL_GROUPS) {
     const parent = $(rule.parent);
     const visible = parent !== null && parent.value === rule.show;
+    groupsOpen.set(rule.group, visible);
     const group = $(rule.group);
     if (group) group.hidden = !visible;
     for (const field of rule.fields) {
@@ -136,7 +144,9 @@ function syncConditionals() {
   }
   for (const rule of CONDITIONAL_FIELDS) {
     const parent = $(rule.parent);
-    const visible = parent !== null && parent.value === rule.show;
+    // A nested field follows its own parent only while the group around it is open.
+    const grouped = rule.group === undefined || groupsOpen.get(rule.group) === true;
+    const visible = grouped && parent !== null && parent.value === rule.show;
     const container = $(rule.container);
     if (container) container.hidden = !visible;
     const node = $(rule.field);
@@ -145,14 +155,33 @@ function syncConditionals() {
 }
 
 syncConditionals();
-for (const parent of ['apiKeyMode', 'modelMode', 'sandboxMode', 'logRequests', 'replyCache']) {
+for (const parent of ['apiKeyMode', 'modelMode', 'sandboxMode', 'logRequests', 'replyCache', 'cacheRestoreMissingOnHit']) {
   $(parent).addEventListener('change', syncConditionals);
 }
 
-function showMsg(text, kind) {
-  const node = $('msg');
+// Several rows show an immediate action's result right where the action is, so
+// the message helpers take the target element id.
+function showMsgAt(id, text, kind) {
+  const node = $(id);
   node.textContent = text || '';
   node.className = 'msg' + (kind ? ' ' + kind : '');
+}
+
+function showMsg(text, kind) { showMsgAt('msg', text, kind); }
+
+// The cache and log rows own their own feedback lines: clearing is an immediate
+// action, not part of the form save.
+function showCacheMsg(text, kind) { showMsgAt('cacheMsg', text, kind); }
+function showLogMsg(text, kind) { showMsgAt('logMsg', text, kind); }
+
+// Human-readable byte count for the log-clear result.
+function formatBytes(bytes) {
+  if (!(bytes > 0)) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value = value / 1024; unit += 1; }
+  return unit === 0 ? value + ' B' : value.toFixed(1) + ' ' + units[unit];
 }
 
 function collect() {
@@ -191,6 +220,68 @@ $('defaults').addEventListener('click', () => {
   }
   syncConditionals();
   showMsg('已恢复为实际默认值，保存后生效', 'busy');
+});
+
+// "清空缓存" acts at once: it drops the indexed entries and deletes the cache
+// file in force, without touching the form or its unsaved edits. The server
+// reports the entry count and whether the file existed, so "already empty" can
+// be told apart from "cleared".
+$('clearCache').addEventListener('click', async () => {
+  const button = $('clearCache');
+  if (button.disabled) return;
+  button.disabled = true;
+  showCacheMsg('正在清空…', 'busy');
+  try {
+    const response = await fetch('/_cache', { method: 'POST' });
+    const value = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      showCacheMsg((value.error && value.error.message) || ('HTTP ' + response.status), 'bad');
+      return;
+    }
+    const dropped = Number(value.dropped) || 0;
+    const removed = value.removed === true;
+    const path = typeof value.path === 'string' && value.path !== '' ? value.path : '缓存文件';
+    const done = [];
+    if (removed) done.push('删除缓存文件 ' + path);
+    if (dropped > 0) done.push('清空 ' + dropped + ' 条已载入的缓存');
+    showCacheMsg(done.length === 0 ? '缓存已经是空的。' : '已' + done.join('，并') + '。', 'ok');
+  } catch (error) {
+    showCacheMsg(String(error && error.message || error), 'bad');
+  } finally {
+    syncConditionals();
+  }
+});
+
+// "清空日志" deletes the current JSONL log and its ".1" rotation. The dispatcher
+// marks this call as not loggable, so the files stay gone instead of being
+// recreated by the clear request itself.
+$('clearLog').addEventListener('click', async () => {
+  const button = $('clearLog');
+  if (button.disabled) return;
+  button.disabled = true;
+  showLogMsg('正在清空…', 'busy');
+  try {
+    const response = await fetch('/_log', { method: 'POST' });
+    const value = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      showLogMsg((value.error && value.error.message) || ('HTTP ' + response.status), 'bad');
+      return;
+    }
+    const removed = Array.isArray(value.removed) ? value.removed : [];
+    if (removed.length === 0) {
+      showLogMsg('日志已经是空的。', 'ok');
+      return;
+    }
+    const names = removed
+      .map((file) => (typeof file?.name === 'string' ? file.name : ''))
+      .filter((name) => name !== '');
+    const size = formatBytes(Number(value.bytes) || 0);
+    showLogMsg('已删除 ' + removed.length + ' 个日志文件（' + names.join('、') + '，共 ' + size + '）。', 'ok');
+  } catch (error) {
+    showLogMsg(String(error && error.message || error), 'bad');
+  } finally {
+    syncConditionals();
+  }
 });
 
 $('form').addEventListener('submit', async (event) => {
@@ -304,6 +395,7 @@ export async function actualConfigValues(ctx, base, state) {
     cacheMaxEntries: base.cacheMaxEntries,
     cacheUnarchiveOnHit: base.cacheUnarchiveOnHit,
     cacheRestoreMissingOnHit: base.cacheRestoreMissingOnHit,
+    cacheClearMissingOnHit: base.cacheClearMissingOnHit,
   }
 }
 
@@ -328,7 +420,9 @@ export function defaultAgentPreset(ctx) {
  * `config` holds only the settings stored as overrides; `actual` holds the
  * value each unset field shows in gray (and each unset select shows selected).
  * The effective value therefore decides the initial visibility of a sub-option
- * group: an override wins over the actual default for its parent setting.
+ * group: an override wins over the actual default for its parent setting. A
+ * nested sub-option is only offered when every owner is open: its group and its
+ * own parent setting.
  * @param {object} data Page data (`config`, `actual`).
  * @returns {string} HTML document.
  */
@@ -339,11 +433,17 @@ export function renderConfigPage(data) {
   const visibility = (parent, show) => (String(valueOf(parent)) === show
     ? { hidden: '', disabled: '' }
     : { hidden: ' hidden', disabled: ' disabled' })
+  // Nested settings need every owning condition open, exactly like the script.
+  const together = (...states) => ({
+    hidden: states.some((state) => state.hidden !== '') ? ' hidden' : '',
+    disabled: states.some((state) => state.disabled !== '') ? ' disabled' : '',
+  })
   const apiKey = visibility('apiKeyMode', 'exact')
   const agentPreset = visibility('modelMode', 'exact')
   const approval = visibility('sandboxMode', 'workspace-write')
   const logs = visibility('logRequests', 'true')
   const cache = visibility('replyCache', 'true')
+  const cacheClear = together(cache, visibility('cacheRestoreMissingOnHit', 'false'))
   const body = CONFIG_BODY
     .replaceAll('__APIKEY_HIDDEN__', apiKey.hidden)
     .replaceAll('__APIKEY_DISABLED__', apiKey.disabled)
@@ -355,5 +455,7 @@ export function renderConfigPage(data) {
     .replaceAll('__LOGCHILDREN_DISABLED__', logs.disabled)
     .replaceAll('__CACHE_HIDDEN__', cache.hidden)
     .replaceAll('__CACHE_DISABLED__', cache.disabled)
+    .replaceAll('__CACHE_CLEAR_HIDDEN__', cacheClear.hidden)
+    .replaceAll('__CACHE_CLEAR_DISABLED__', cacheClear.disabled)
   return shell('本地 API 中转 · 配置', 'config', body, data, CONFIG_SCRIPT)
 }

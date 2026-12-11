@@ -83,6 +83,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover:not(:disabled) { filter: brightness(1.06); }
 button:disabled { opacity: .55; cursor: default; }
 button.link { border: none; background: none; color: var(--accent); padding: 0 2px; }
+button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+button.danger:hover:not(:disabled) { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--card)); }
 textarea, input, select {
   width: 100%; font: inherit; color: var(--fg); background: var(--bg);
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
@@ -96,8 +98,22 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
 .field .hint { grid-column: 2; color: var(--muted); font-size: 12px; margin-top: -2px; }
 .field .hint code { font-size: 11.5px; }
 .field.number input { max-width: 220px; }
+/* One control row can carry an inline action beside its input; the hint stays
+   under the row because it is a separate grid item. */
+.field .control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.field .hint .msg { display: block; margin: 4px 0 0; }
+.field .hint .msg:empty { display: none; }
 .suboptions { margin: 0 0 4px 4px; padding-left: 14px; border-left: 2px solid var(--line); }
 .suboptions .field { padding: 10px 0; }
+/* A nested sub-option sits one level deeper than its group: the second rail, the
+   branch tick and the narrower label column put its control under the control of
+   the row that owns it, so it reads as that row's child, not one more sibling. */
+.suboptions .suboptions { margin: 0 0 2px 4px; }
+.suboptions .field.nested { grid-template-columns: 148px 1fr; padding-top: 6px; position: relative; }
+.suboptions .field.nested::before {
+  content: ''; position: absolute; left: -16px; top: 22px; width: 16px; height: 1px;
+  background: var(--line);
+}
 .suboptions .field[hidden] + .field { border-top: none; padding-top: 0; }
 .suboptions .note { margin: 0; padding: 2px 0 8px; }
 .suboptions[hidden], .field[hidden] { display: none; }
@@ -132,6 +148,7 @@ footer a { color: inherit; }
 @media (max-width: 560px) {
   .field { grid-template-columns: 1fr; }
   .field .hint { grid-column: 1; }
+  .suboptions .field.nested { grid-template-columns: 1fr; }
   .kv { grid-template-columns: 1fr; gap: 2px; }
   .kv dd { margin-bottom: 8px; }
 }

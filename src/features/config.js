@@ -20,6 +20,7 @@ export const EDITABLE_KEYS = [
   'sandboxMode', 'approvalPolicy', 'requestTimeoutMs', 'maxBodyBytes', 'maxConcurrentRuns',
   'logRequests', 'logPath', 'logMaxBytes',
   'replyCache', 'cachePath', 'cacheMaxEntries', 'cacheUnarchiveOnHit', 'cacheRestoreMissingOnHit',
+  'cacheClearMissingOnHit',
 ]
 
 /**

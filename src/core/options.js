@@ -31,6 +31,12 @@ export const DEFAULTS = {
   /** Reply-cache sub-options: only effective while `replyCache` is true. */
   cacheUnarchiveOnHit: true,
   cacheRestoreMissingOnHit: false,
+  /**
+   * `cacheRestoreMissingOnHit`'s sub-option: only effective while that parent is
+   * false, where a hit whose conversation disappeared drops its entry and the
+   * request is answered as a cache miss.
+   */
+  cacheClearMissingOnHit: false,
 }
 
 const SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
@@ -96,6 +102,9 @@ export function resolveOptions(config) {
   }
   if (typeof options.cacheRestoreMissingOnHit !== 'boolean') {
     throw new Error('localapi: "cacheRestoreMissingOnHit" must be true or false')
+  }
+  if (typeof options.cacheClearMissingOnHit !== 'boolean') {
+    throw new Error('localapi: "cacheClearMissingOnHit" must be true or false')
   }
   if (!SANDBOX_MODES.has(options.sandboxMode)) {
     throw new Error(`localapi: "sandboxMode" must be one of ${[...SANDBOX_MODES].join(', ')}`)
